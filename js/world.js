@@ -900,24 +900,25 @@ function interactWith(G, o) {
     case 'trash':
     case 'box': {
       if (w.searched.has(o.id)) {
-        say(G, o.type === 'trash' ? '这个垃圾桶已经翻过了。' : '纸箱里空空如也。');
+        o.open = !o.open;
+        Audio.sfx('search');
+        say(G, o.open ? '已经翻过了。' : '合上了盖子。');
         return;
       }
       Audio.sfx('search');
       noiseAt(G, p.x, p.y, 100);
-      const id = rollLoot(G, o);
+      o.open = true;
+      const id = o.preLoot || (o.preLoot = rollLoot(G, o));
       if (id === 'key') {
         w.searched.add(o.id);
         G.keysCollected++;
         if (G.stats) G.stats.searches++;
         Audio.sfx('pickup');
         say(G, `找到了大门钥匙！（${G.keysCollected}/${G.keysNeeded}）`);
-        if (o.type === 'box') w.removeObject(o);
       } else if (giveItem(G, id, 1)) {
         w.searched.add(o.id);
         if (G.stats) G.stats.searches++;
         say(G, `找到了${ITEMS[id].name}。`);
-        if (o.type === 'box') w.removeObject(o);
       }
       return;
     }

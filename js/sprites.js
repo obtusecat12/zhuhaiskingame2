@@ -449,6 +449,27 @@ function drawUnitSign(gc, label) {
 }
 
 const OBJECT_SPECS = {
+  o_box_open: [32, 32, gc => {
+    gc.shadow(16, 28, 11, 3.5, .40);
+    gc.box34(5, 8, 22, 20, 7, { top: '#a98861', topHi: '#ceb488', topEdge: '#725332',
+      front: '#85673e', sideL: '#53432b', sideR: '#5a432a', base: '#362b1b' }, { g: 16 });
+    gc.rr(6, 4, 20, 5, '#ac8552', { n: N_SOUTH, g: 15 });
+    gc.rr(7, 9, 18, 6, '#211d1a', { n: N_UP, g: 3 });
+    gc.rr(2, 10, 5, 6, '#caa370', { n: N_UP, g: 20 });
+    gc.rr(25, 10, 5, 6, '#9d7543', { n: N_UP, g: 20 });
+    gc.rr(6, 15, 20, 4, '#b89261', { n: N_SOUTH, g: 18 });
+    gc.ra(17, 21, 7, 4, '#ded4bc'); gc.ra(18, 22, 4, 1, PAL.rust);
+  }],
+  o_trash_open: [32, 32, gc => {
+    gc.shadow(16, 28, 10, 3.5, .45);
+    gc.rr(8, 1, 16, 10, '#395846', { n: N_SOUTH, g: 69 });
+    gc.ra(10, 3, 12, 6, '#243a30');
+    gc.cyl(8, 10, 16, 18, ['#284534','#3d644c','#335742','#233c2d','#192c21'], { g: 68 });
+    gc.rr(7, 9, 18, 5, '#648672', { n: N_UP, g: 75 });
+    gc.rr(9, 10, 14, 3, '#111c17', { n: N_UP, g: 4 });
+    for (const x of [11, 16, 21]) gc.ra(x, 15, 1, 11, '#1c3326');
+    gc.ra(19, 20, 3, 3, PAL.rust);
+  }],
   o_lamp: [32, 64, gc => drawLamp(gc, true)],
   o_lampOff: [32, 64, gc => drawLamp(gc, false)],
   o_barber_pole_0: [24, 48, gc => drawBarberPole(gc, 0)],

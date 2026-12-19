@@ -68,6 +68,8 @@ export function saveGame(G) {
       keysCollected: G.keysCollected | 0,
       inventory: (inv || []).filter(s => s && s.id && s.n > 0)
         .map(s => ({ id: s.id, n: s.n | 0 })),
+      containers: w.objects.filter(o => o.type === 'box' || o.type === 'trash')
+        .map(o => ({ id: o.id, open: !!o.open, loot: o.preLoot || null })),
       searched: Array.from(w.searched || []),          // Set -> 数组
       barricades: (w.barricades || []).filter(b => b)
         .map(b => ({ tx: b.tx | 0, ty: b.ty | 0, hp: (b.hp == null ? 3 : b.hp) | 0 })),
@@ -181,12 +183,14 @@ function applySave(G, s) {
     G.selectedSlot = Math.max(0, Math.min(3, s.selectedSlot | 0));
   }
 
-  // 已搜容器：恢复 searched 集合；已搜纸箱从世界中移除（与搜刮时行为一致）
-  if (Array.isArray(s.searched)) {
-    for (const id of s.searched) w.searched.add(id);
-    for (const o of w.objects.slice()) {
-      if (o.type === 'box' && w.searched.has(o.id)) w.removeObject(o);
-    }
+  // 箱体一直保留。旧存档中翻过的容器默认显示为打开。
+  if (Array.isArray(s.searched)) for (const id of s.searched) w.searched.add(id);
+  const savedContainers = new Map((s.containers || []).map(c => [c.id, c]));
+  for (const o of w.objects) {
+    if (o.type !== 'box' && o.type !== 'trash') continue;
+    const c = savedContainers.get(o.id);
+    o.open = c ? !!c.open : w.searched.has(o.id);
+    if (c) o.preLoot = c.loot;
   }
 
   // 门的开闭/解锁状态（反馈2）：读档恢复；已解锁的 L 门在此转为普通门对象

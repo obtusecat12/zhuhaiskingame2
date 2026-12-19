@@ -264,6 +264,7 @@ const OBJ_SPR = {
 const UNIT_MAP = { '1栋': 'o_unit_1', '2栋': 'o_unit_2', '3栋': 'o_unit_3', '4栋': 'o_unit_4', '5栋': 'o_unit_5' };
 
 function sprNameForObj(o, time) {
+  if (o.open && (o.type === 'box' || o.type === 'trash')) return 'o_' + o.type + '_open';
   if (o.type === 'barber_pole') return 'o_barber_pole_' + ((Math.floor(time * 7) % 4 + 4) % 4);
   if (o.type === 'unit_sign') return UNIT_MAP[o.label] || 'o_unit_1';
   if (o.type === 'lamp' && o.on === false) return 'o_lampOff';

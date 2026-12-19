@@ -67,7 +67,7 @@ function menuOptions() {
   try { save = !!hasSave(); } catch (e) { save = false; }
   const opts = ['新的开始'];
   if (save) opts.push('继续游戏');
-  opts.push('操作说明');
+  opts.push('斜二夜巡', '操作说明');
   return opts;
 }
 
@@ -254,7 +254,9 @@ function drawInteractPrompt(G) {
   let label = near.label;
   if (!label) {
     if (near.type === 'door') label = near.open ? '关门' : '开门';
-    else if ((near.type === 'trash' || near.type === 'box') && w.searched && w.searched.has(near.id)) return;
+    else if ((near.type === 'trash' || near.type === 'box') && w.searched.has(near.id)) {
+      label = (near.open ? '关闭' : '打开') + (near.type === 'trash' ? '垃圾桶' : '纸箱');
+    }
     else label = PROMPT_LABELS[near.type];
   }
   if (!label) return;
@@ -653,6 +655,8 @@ export function handleMenuInput(G) {
         } else if (choice === '继续游戏') {
           resetRun(G, loadSave());
           G.state = 'playing';
+        } else if (choice === '斜二夜巡') {
+          window.location.href = 'greybox/zhuhai-72x50/Zhuhai-Night.html';
         } else { // 操作说明
           G.state = 'help';
         }

@@ -11,7 +11,7 @@ export function dataPass(renderer,scene,camera,ppm,pass){
  const overhead=layer==='Cycle-shed'||layer==='Yard-Shed'||layer==='Utility'||layer.endsWith('Envelope');
  swaps.push([o,o.material]);
  o.material=new T.ShaderMaterial({uniforms:{ppm:{value:ppm},ground:{value:ground},overhead:{value:overhead},water:{value:water},pass:{value:pass}},
- vertexShader:`varying vec3 world,N;void main(){N=normal;world=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+ vertexShader:`varying vec3 world,N;void main(){N=normalize(mat3(modelMatrix)*normal);world=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
  fragmentShader:`varying vec3 world,N;uniform float ppm;uniform bool ground,water,overhead;uniform int pass;
  void main(){
  

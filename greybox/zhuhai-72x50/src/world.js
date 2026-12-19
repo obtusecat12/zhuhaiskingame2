@@ -3,7 +3,28 @@ import source from "./map.json" with {type:"json"};
 import * as T from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 
-export function buildWorld(scene){
+import {sites,districtPoint} from './district.js';
+import {buildLanes} from './lanes.js';
+export function buildWorld(scene,lanes=false){
+const fixtures=[], lamps=[], paths=[];
+let site=new T.Matrix4();
+function position(x,y,z){return new T.Vector3(x,y,z).applyMatrix4(site).toArray()}
+function zone(b,i,j){
+ site.identity();
+ if(b){
+  const [x,z,a]=sites[b.id];
+  site.makeRotationY(a).setPosition(x,0,z).multiply(new T.Matrix4().makeTranslation(-X((b.l+b.r)/2),0,-Z((b.t+b.b)/2)));
+ }else if(i!=null){
+  const [x,z]=districtPoint(i,j);
+  site.makeTranslation(x-X(i),0,z-Z(j))
+ }
+ loc();
+}
+function fixture(id,kind,open=false,locked=false){
+ const p=new T.Vector3(),q=new T.Quaternion();
+ frame.decompose(p,q,new T.Vector3());
+ fixtures.push({id,kind,open,locked,x:p.x,y:p.y,z:p.z,angle:2*Math.atan2(q.y,q.w)});
+}
 const V=T.Vector3, PI=Math.PI, tau=2*PI;
 // V6.2 Mode A Neutral Cool-Grey Albedo Palette (zero warm-orange baked drift; engine drives night lighting!)
 const wall=0xd2d0c8, rim=0xece9df, slab=0xb3b4ae, low=0x969d9d, dark=0x435054, iron=0x536167, glass=0x68777b, tile=0xabb4b2, roof=0x808b8e, wood=0x8d8880, ivory=0xdedacf, black=0x303b42;
@@ -11,7 +32,7 @@ const postGreen=0x3e6c56, brick=0x986b5e, redDark=0x7f3a34;
 const trees=[], layers={}, buckets=new Map(), mats=new Map(), marks=[], solids=[], floors=[];
 let layer, frame=new T.Matrix4(), seed=941;
 function rand(){seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296}
-function loc(x=0,y=0,z=0,a=0){frame=new T.Matrix4().makeRotationY(a).setPosition(x,y,z)}
+function loc(x=0,y=0,z=0,a=0){frame=new T.Matrix4().makeRotationY(a).setPosition(x,y,z).premultiply(site)}
 function set(s){layer=s;if(!layers[s]){let g=new T.Group(); g.name=s;scene.add(g);layers[s]=g}}
 function part(g,c,x,y,z,q=0,sx=1,sy=1,sz=1){
  const a=typeof q==='number'?new T.Quaternion().setFromAxisAngle(new V(0,1,0),q):q;
@@ -156,9 +177,10 @@ function eastMainGate(x,z){
  const leafW=1.78, leafH=2.12;
  for(let s of [-1,1]){
   const pivotZ=s*1.85;
-  const openAng=s<0 ? -0.58 : 0.58; // swings -X (westward / left on screen)
+  const openAng=lanes?0:(s<0 ? -0.58 : 0.58); // swings -X (westward / left on screen)
   const leafFrame=new T.Matrix4().makeTranslation(x,0,z+pivotZ).multiply(new T.Matrix4().makeRotationY(openAng));
   const prev=frame; frame=leafFrame;
+  if(lanes){frame.premultiply(site);set('GateLeaf'+s)}
   const cz=-s*(leafW/2);
   for(let v of [.16, leafH*.48, leafH-.08])box(0,v,cz,.07,.08,leafW,dark);
   for(let k=0;k<9;k++){
@@ -194,12 +216,14 @@ const blocks=buildings.map(b=>({
 const block=(x,y)=>blocks.find(b=>x>=b.l&&x<=b.r&&y>=b.t&&y<=b.b);
 const drawn=[], placed=[], extra=[];
 const grass=0x849087, road=0x646e74;
-function geomark(id,i,j){marks.push({id,tx:i,ty:j,world:[X(i),at(i,j),Z(j)]})}
+function geomark(id,i,j){marks.push({id,tx:i,ty:j,world:position(X(i),at(i,j),Z(j))})}
 
 // 1) Ground & Interior Floor Surfaces (72×50)
 function surface(i,j){
  const c=here(i,j), t=tiles[j*MAPW+i], b=block(i,j), y=at(i,j), x=X(i), z=Z(j);
- drawn.push([i,j,c,x,z,y,t,Number(blocked[j][i])]);
+ if(lanes){if(!b)return;zone(b)}
+ const [wx,,wz]=position(x,y,z);
+ drawn.push([i,j,c,wx,wz,y,t,Number(blocked[j][i])]);
  if(t===TILE.VOID)return;
  set('Ground');
  const color=t===TILE.ROAD?road
@@ -237,7 +261,7 @@ function surface(i,j){
  }
 }
 for(let j=0;j<MAPH;j++)for(let i=0;i<MAPW;i++)surface(i,j);
-set('Ground');box(0,-.54,0,MAPW*U,.31,MAPH*U,iron);
+if(lanes)zone();else {set('Ground');box(0,-.54,0,MAPW*U,.31,MAPH*U,iron);}
 
 // 2) Building 1F Cutaway Walls + Full 1F Envelope + Compound Perimeter Wall
 function wallAt(i,j,b){
@@ -253,13 +277,17 @@ function wallAt(i,j,b){
  const wide=U;
  const open=(c==='D'||c==='L');
  set(id+'-Walls');
+ if(lanes){
+  if(open)fixture((c==='L'?'doorL_':'door_')+i+'_'+j,'door',!ext,c==='L');
+  else record(solids,0,0,wide,thick)
+ }
  if(open){
   for(let s of [-1,1])box(.568*s,0,0,.114,1.10,thick,wood);
   box(0,.07,0,1.04,.041,thick+.03,c==='L'?redDark:iron);
-  if(ext){
+  if(!lanes&&ext){
    box(0,.099,0,1.02,.72,.088,c==='L'?0x89483e:0x627375);
    box(0,.73,.057,.67,.063,.05,rim);
-  }else box(-.476,.1,-.47,.053,.87,.91,wood);
+  }else if(!lanes)box(-.476,.1,-.47,.053,.87,.91,wood);
  }else{
   box(0,0,0,wide,h,thick,ext?wall:slab);box(0,h,0,wide,.05,thick+.027,rim);
   box(0,0,0,wide,.18,thick+.03,low);
@@ -271,14 +299,14 @@ function wallAt(i,j,b){
   for(let s of [-1,1])box(.568*s,1.10,0,.114,1.22,thick,wood);
   box(0,2.32,0,wide,.62,thick,wall);
   if(ext){
-   box(0,.819,0,1.02,1.50,.09,c==='L'?0x89483e:0x627375);
+   if(!lanes){box(0,.819,0,1.02,1.50,.09,c==='L'?0x89483e:0x627375);
    box(0,1.34,.065,.79,.73,.04,dark);
-   for(let k=-2;k<=2;k++)box(.166*k,1.34,.091,.02,.74,.031,slab);
+   for(let k=-2;k<=2;k++)box(.166*k,1.34,.091,.02,.74,.031,slab);}
    if(front){
     box(0,2.47,.56,2.40,.15,1.52,rim);
     for(let k of [-1,1])rod(k*.88,2.13,.24,k*.88,2.47,1.20,.032);
    }
-  }else box(-.476,.97,-.47,.053,1.33,.91,wood);
+  }else if(!lanes)box(-.476,.97,-.47,.053,1.33,.91,wood);
  }else{
   box(0,h+.05,0,wide,2.89-h,thick,wall);
   if(c==='w'||c==='u'){
@@ -291,7 +319,8 @@ function wallAt(i,j,b){
 }
 for(let j=0;j<MAPH;j++)for(let i=0;i<MAPW;i++){
  const b=block(i,j);
- if(b){wallAt(i,j,b);continue}
+ if(b){if(lanes)zone(b);wallAt(i,j,b);continue}
+ if(lanes)continue;
  if(here(i,j)!=='#')continue;
  // Skip east-gate adjacent masonry ticks on x=68 y=31/33 because eastMainGate builds the hero pillars there
  if(i===68&&(j===31||j===33))continue;
@@ -307,6 +336,7 @@ for(let j=0;j<MAPH;j++)for(let i=0;i<MAPW;i++){
 
 // 3) Multi-Story 1980s Guangdong Residential Exteriors (Envelope: 4F A/B/E, 5F C/D, 2F Shops S, 1F Gatehouse G)
 for(let b of blocks){
+ if(lanes){zone(b);b.site=sites[b.id];record(floors,X((b.l+b.r)/2),Z((b.t+b.b)/2),(b.r-b.l+1)*U,(b.b-b.t+1)*U,.16)}
  const {id,l,r,t,b:bottom,n,hasRoofTank}=b;
  const w=(r-l)*U+.5, d=(bottom-t)*U+.5;
  const mx=X((l+r)/2), mz=Z((t+bottom)/2);
@@ -407,11 +437,11 @@ for(let b of blocks){
 const treePitsPlaced=[];
 function addTreePit(tx,ty){
  // Prevent duplicate tree pits closer than 1.8m
- const wx=X(tx), wz=Z(ty);
+ if(lanes)zone(null,tx,ty);const [wx,,wz]=position(X(tx),0,Z(ty));
  if(treePitsPlaced.some(p=>Math.hypot(p.x-wx,p.z-wz)<1.8))return;
  treePitsPlaced.push({x:wx,z:wz});
  trees.push({x:wx,z:wz,canopy_px:0});
- loc(wx,at(tx,ty),wz); set('Yard-TreePits');
+ loc(X(tx),at(tx,ty),Z(ty));if(lanes)record(solids,0,0,1.24,1.24); set('Yard-TreePits');
  cyl(0,.008,0,.68,.20,low,24); cyl(0,.205,0,.61,.025,wood,24); ring(0,.224,0,.64,.07,rim,false,24);
  loc();
 }
@@ -419,7 +449,9 @@ function addTreePit(tx,ty){
 for(const o of objects){
  const {type,tx:i,ty:j,id}=o;
  const x=X(i), z=Z(j), gy=at(i,j);
- placed.push([id,i,j,x,z]); geomark(id,i,j);
+ if(lanes)zone(block(i,j),i,j);
+ const [xx,,zz]=position(x,gy,z);
+ placed.push([id,i,j,xx,zz]); geomark(id,i,j);
  if(type==='door'||type==='doorL'||type==='window'||type==='puddle'||type==='blood_stain'||type==='slippers_mat'||type==='hall_light')continue;
 
  // Route A: every tree becomes an EMPTY circular stone tree pit (canopy_px == 0)!
@@ -432,6 +464,16 @@ for(const o of objects){
 
  loc(x,gy,z);
  set((o.decor?'Decor-':'Original-')+type);
+ if(lanes){
+  if(type==='gate')fixture(id,'gate');
+  if(type==='box'||type==='trash'){fixture(id,type);record(solids,0,0,.86,.8);continue}
+  if(type==='lamp')lamps.push([xx,gy+4.53,zz+((j===18||j===34)?-1.1:1.1)]);
+  if(type==='shelf'&&j===4&&i===51)continue;
+  if((o.solid||type==='bike')&&type!=='gate'){
+   const [w,d]=({lamp:[.3,.3],pole:[.28,.28],board:[2.2,.28],bench:[1.7,.46],sofa:[1.98,.78],bike:[1.65,.42],cabinet:[1.06,.68],bed:[1.5,1.95],phone:[1.16,1.04],pingpong:[2.75,1.54],barber_pole:[.22,.22]})[type]||[1,.82];
+   record(solids,0,0,w,d)
+  }
+ }
  switch(type){
   case 'cabinet':
    box(0,0,0,1.06,1.94,.68,wood); box(0,1.94,0,1.14,.08,.74,slab);
@@ -614,15 +656,16 @@ for(const o of objects){
  }
  loc();
 }
-geomark('player',source.player.tx,source.player.ty);
-geomark('enemy',source.enemy.tx,source.enemy.ty);
+if(lanes)zone(null,source.player.tx,source.player.ty);geomark('player',source.player.tx,source.player.ty);
+if(lanes)zone(null,source.enemy.tx,source.enemy.ty);geomark('enemy',source.enemy.tx,source.enemy.ty);
 
 // =====================================================================
 // 5) Curated Interior Fit-Out for Shops (康宁小卖部 + 红星理发 + 百乐录像厅 + C栋烟酒士多)
 //    keeping PR #1's crisp shelving & counter craft while preserving 100% walkability!
 // =====================================================================
-function furnish(i,j,name,rot=0){loc(X(i),.16,Z(j),rot);set('Fit-'+name)}
+function furnish(i,j,name,rot=0){if(lanes)zone(block(i,j));loc(X(i),.16,Z(j),rot);set('Fit-'+name)}
 // 康宁副食小卖部 (x=48..54, y=4..12) — wall shelves along north wall + counter
+if(!lanes){
 furnish(51,5.0,'Shop-Grocery');
 shelf(-1.45,-0.40,2.40,false); shelf(1.35,-0.40,2.40,true);
 loc();
@@ -694,6 +737,74 @@ box(-0.92,.04,3.55,.78,1.34,.11,0x73322a);
 solid(2.55,0,3.55,1.26,.92,.62,glass); box(2.55,.92,3.55,1.32,.06,.68,ivory);
 loc();
 
+}else{
+// A delivery aisle between the two racks leads directly to the grocery back door.
+furnish(51,8,'Shop-Grocery');
+for(let x of [-2.75,2.45]){
+ shelf(x,-3.16,2.08,true);record(solids,x,-3.16,2.08,.53)
+}
+loc();
+// Barber. A tiled wet room behind a half wall, with a gap on the waiting side.
+furnish(58.5,8,'Shop-Barber');
+solid(-1.45,0,-2.35,5.36,1.30,.16,slab);
+box(-1.45,1.30,-2.35,5.39,.07,.18,ivory);
+for(let k=0;k<13;k++)box(-3.89+.4*k,1.37,-2.35,.37,.29,.09,glass);
+for(let cx of [-1.58,.18]){
+ solid(cx,0,-5.18,1.28,.81,.9,slab);
+ box(cx,.81,-5.18,1.34,.07,1.02,ivory);
+ cyl(cx,.88,-5.15,.41,.028,glass);ring(cx,.93,-5.15,.4,.055,ivory);
+ rod(cx,.89,-5.58,cx,1.28,-5.58,.026);rod(cx,1.28,-5.58,cx,1.28,-5.34,.026);
+ chair(cx,-3.94);record(solids,cx,-3.94,.46,.46)
+}
+solid(-3.72,0,1.43,.69,.8,6.72,wood);box(-3.72,.8,1.43,.72,.07,6.77,ivory);
+for(let z of [-.85,1.42,3.72]){
+ box(-4.05,.87,z,.14,1.6,1.55,wood);box(-3.96,.96,z,.047,1.41,1.39,0xaac9c7);
+ box(-3.88,2.36,z,.15,.09,1.38,ivory);
+ for(let k=0;k<3;k++)rod(-3.925,1.1,-.55+z+k*.15,-3.925,2.15,z+.13+k*.15,.021,ivory);
+ for(let i=0;i<5;i++)cyl(-3.61,.87,z-.65+i*.145,.047,.14+i*.034,i%2?postGreen:iron);
+ const x=-2.12;
+ cyl(x,0,z,.44,.09,iron);cyl(x,.09,z,.161,.41,slab);
+ solid(x,.5,z,.78,.17,.74,redDark);
+ box(x+.33,.66,z,.15,.67,.723,redDark);box(x+.33,1.38,z,.14,.16,.43,wood);
+ for(let s of [-1,1]){
+  rod(x-.33,.6,z+s*.4,x-.33,.87,z+s*.4,.029);
+  box(x,.86,z+s*.4,.72,.085,.12,iron);
+  rod(x-.18,.52,z+s*.23,x-.71,.21,z+s*.23,.03)
+ }
+ box(x-.72,.18,z,.29,.05,.59,iron)
+}
+solid(3.53,0,.25,.64,.46,3.51,wood);box(3.8,.46,.25,.12,.5,3.51,wood);
+solid(2.91,0,4.18,2.24,.96,.72,wood);box(2.65,.96,4.18,.52,.26,.43,iron);
+for(let i=0;i<5;i++)box(3.56,.96+i*.076,4.17,.63,.064,.48,ivory);
+// Screening room. Centre the CRT on the short wall, bring it forward of the rear service passage.
+furnish(65.5,8,'Shop-Video');
+solid(-.51,0,-3.39,5.82,.22,1.63,wood);
+solid(-.51,.22,-3.73,5.82,1.98,.16,dark);
+solid(-.51,.22,-3.18,2.14,.69,.77,wood);
+box(-.51,.91,-3.22,1.38,1.04,.72,black);
+box(-.51,1.02,-2.84,1.17,.81,.071,0x7da3a1);
+box(-.51,.55,-2.77,.71,.15,.088,dark);box(-.51,.61,-2.72,.45,.028,.01,black);
+for(let s of [-1,1]){
+ const x=-.51+s*1.98;
+ solid(x,.22,-3.18,.59,1.52,.64,black);
+ for(let h of [.68,1.32])ring(x,h,-2.86,h<1?.197:.129,.03,iron,true);
+}
+for(let z of [-1.39,.11,1.61])for(let x of [-2.16,1.53]){
+ record(solids,x,z,2.36,.59);
+ for(let s of [-1,1])box(x+s*.92,0,z,.09,.42,.49,iron);
+ for(let k=-1;k<=1;k++)box(x,.42,z+k*.16,2.36,.07,.14,wood);
+ for(let k=0;k<3;k++)box(x,.54+k*.148,z+.25,2.36,.124,.075,wood)
+}
+// Offset entrance, single side aisle around the light baffle, ticket window & cassette shelves.
+solid(-1.53,0,3.44,5.21,1.54,.21,slab);
+box(-1.53,1.54,3.44,5.23,.095,.26,wood);
+for(let j=0;j<29;j++)box(-3.98+j*.174,.06,3.59,.18,1.46,.14,j%2?redDark:0x522e32);
+solid(3.18,0,4.33,1.84,.94,.67,wood);
+box(3.18,.94,4.33,1.88,.056,.71,ivory);box(3.25,1,4.33,.43,.3,.35,iron);
+shelf(-3.74,4.2,.76,false);record(solids,-3.74,4.2,.76,.54);
+loc();
+
+}
 // C栋烟酒士多 (x=3..7, y=24..28) — back wall bottle shelf
 furnish(5,24.8,'C-Tobacco');
 shelf(0,-0.25,2.40,true);
@@ -702,11 +813,11 @@ loc();
 // =====================================================================
 // 6) PR #1's Iconic Preserved Environmental Additions (Zero Clashes, Verified!)
 // =====================================================================
-function add(name,i,j,a=0){loc(X(i),at(i,j),Z(j),a);set(name);extra.push({name,tx:i,ty:j})}
+function add(name,i,j,a=0){if(lanes)zone(null,i,j);loc(X(i),lanes ? .061:at(i,j),Z(j),a);set(name);extra.push({name,tx:i,ty:j})}
 
 // A) Octagonal Rockery Fountain Pond (Pool + Water + Pool-detail -> exports 06_water_map R=96!)
 //    Placed cleanly in Central Courtyard (x=31.4, y=25.8) with generous walkway around stone_table(29,25) & pingpong(35,25)!
-loc(X(31.4),-.01,Z(25.8)); frame.scale(new V(.38,.88,.48)); set('Pool');
+if(lanes)zone(null,31.4,25.8);loc(X(31.4),-.01,Z(25.8)); frame.scale(new V(.38,.88,.48)); set('Pool');
 const poly=[[-3.49,-2.58],[3.49,-2.58],[4.68,-1.39],[4.68,1.39],[3.49,2.58],[-3.49,2.58],[-4.68,1.39],[-4.68,-1.39]];
 function pond(k,h,y,c){let sh=new T.Shape(poly.map(([x,z])=>new T.Vector2(x*k,z*k)));part(new T.ExtrudeGeometry(sh,{depth:h,bevelEnabled:false}),c,0,y,0,new T.Quaternion().setFromAxisAngle(new V(1,0,0),-PI/2))}
 pond(1.05,.16,.04,low); pond(1,.22,.18,slab);
@@ -827,7 +938,7 @@ loc();
 for(let j=0;j<MAPH;j++)for(let i=0;i<MAPW;i++){
  const k=Number(source.wallArt[j][i]); if(!k)continue;
  const b=block(i,j); if(!b)continue;
- let back=j===b.t, side=(i===b.l||i===b.r);
+ if(lanes)zone(b);let back=j===b.t, side=(i===b.l||i===b.r);
  if(side&&(j===b.t||j===b.b))continue;
  loc(X(i),.06,Z(j),side?(i===b.l?-PI/2:PI/2):back?PI:0);
  set('Notice-Envelope');
@@ -838,7 +949,7 @@ for(let j=0;j<MAPH;j++)for(let i=0;i<MAPW;i++){
  }
 }
 loc(); set('Ground');
-for(const j of [14,18,30,34]){
+if(!lanes)for(const j of [14,18,30,34]){
  const s=(j===14||j===30)?1:-1;
  for(let i=1;i<MAPW-1;i++){
   if(here(i,j)!==',')continue;
@@ -847,6 +958,10 @@ for(const j of [14,18,30,34]){
 }
 loc();
 
+if(lanes){
+ zone();
+ buildLanes({box,rod,record,solids,line,cyl,loc,set,paths,wall,low,slab,iron,rim,ivory,road,grass,part,blocks,U,tile,dark,fixture,windowBay,glass,wood,brick,roof,cube,chair,table});
+}
 // Merge by material and semantic group for low draw count and clean GLB export
 for(let {layer,c,all} of buckets.values()){
  const list=all.map(([g,m])=>{let a=g.index?g.toNonIndexed():g.clone();a.deleteAttribute('uv');return a.applyMatrix4(m)});
@@ -868,5 +983,5 @@ function toggle(kind,value){
  }
 }
 const entries=objects.filter(o=>o.type==='door'||o.type==='doorL');
-return {cut,toggle,layers,marks,solids,floors,trees,extra,source,drawn,placed,blocks,entries};
+return {fixtures,lamps,paths,cut,toggle,layers,marks,solids,floors,trees,extra,source,drawn,placed,blocks,entries};
 }
