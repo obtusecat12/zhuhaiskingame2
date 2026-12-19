@@ -1,0 +1,155 @@
+{
+  "version": "5.2",
+  "canvas_size": [
+    640,
+    360
+  ],
+  "double_key": true,
+  "erode_margin_px": 12,
+  "tiles": [
+    {
+      "name": "C0",
+      "ox": 192,
+      "oy": 108,
+      "row": 1,
+      "col": 1,
+      "committed": true,
+      "shift": [
+        0,
+        0
+      ],
+      "overlap_mae": 0.0,
+      "pure_black_px": 0,
+      "extract": "median",
+      "phase_mad": 3.056
+    },
+    {
+      "name": "T1",
+      "ox": 192,
+      "oy": 0,
+      "row": 0,
+      "col": 1,
+      "committed": true,
+      "shift": [
+        0,
+        0
+      ],
+      "overlap_mae": 1.722,
+      "pure_black_px": 0,
+      "extract": "median",
+      "phase_mad": 1.092
+    },
+    {
+      "name": "T2",
+      "ox": 192,
+      "oy": 216,
+      "row": 2,
+      "col": 1,
+      "committed": true,
+      "shift": [
+        0,
+        0
+      ],
+      "overlap_mae": 1.839,
+      "pure_black_px": 0,
+      "extract": "median",
+      "phase_mad": 1.094
+    },
+    {
+      "name": "T3",
+      "ox": 0,
+      "oy": 108,
+      "row": 1,
+      "col": 0,
+      "committed": true,
+      "shift": [
+        0,
+        0
+      ],
+      "overlap_mae": 1.78,
+      "pure_black_px": 0,
+      "extract": "median",
+      "phase_mad": 1.154
+    },
+    {
+      "name": "T4",
+      "ox": 384,
+      "oy": 108,
+      "row": 1,
+      "col": 2,
+      "committed": true,
+      "shift": [
+        -1,
+        0
+      ],
+      "overlap_mae": 4.339,
+      "pure_black_px": 0,
+      "extract": "median",
+      "phase_mad": 1.248
+    },
+    {
+      "name": "T5",
+      "ox": 0,
+      "oy": 0,
+      "row": 0,
+      "col": 0,
+      "committed": true,
+      "shift": [
+        0,
+        0
+      ],
+      "overlap_mae": 3.609,
+      "pure_black_px": 0,
+      "extract": "median",
+      "phase_mad": 0.977
+    },
+    {
+      "name": "T6",
+      "ox": 384,
+      "oy": 0,
+      "row": 0,
+      "col": 2,
+      "committed": true,
+      "shift": [
+        0,
+        0
+      ],
+      "overlap_mae": 2.558,
+      "pure_black_px": 0,
+      "extract": "median",
+      "phase_mad": 0.894
+    },
+    {
+      "name": "T7",
+      "ox": 0,
+      "oy": 216,
+      "row": 2,
+      "col": 0,
+      "committed": true,
+      "shift": [
+        0,
+        0
+      ],
+      "overlap_mae": 2.765,
+      "pure_black_px": 0,
+      "extract": "median",
+      "phase_mad": 0.979
+    },
+    {
+      "name": "T8",
+      "ox": 384,
+      "oy": 216,
+      "row": 2,
+      "col": 2,
+      "committed": true,
+      "shift": [
+        0,
+        0
+      ],
+      "overlap_mae": 4.899,
+      "pure_black_px": 0,
+      "extract": "median",
+      "phase_mad": 1.166
+    }
+  ]
+}

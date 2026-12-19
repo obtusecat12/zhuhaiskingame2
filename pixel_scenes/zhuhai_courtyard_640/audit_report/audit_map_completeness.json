@@ -1,0 +1,76 @@
+{
+  "master": "/home/antigravity/obtusecat12/zhuhaiskingame2/pixel_scenes/zhuhai_courtyard_640/Master_DP.png",
+  "size": [
+    640,
+    360
+  ],
+  "overall_pass": true,
+  "pure_black_px": 0,
+  "ground_chromatic_drift": {
+    "skipped": true,
+    "reason": "too few sunlit stone pixels (0)"
+  },
+  "global_seams": {
+    "pass": true,
+    "global_horizontal_seams": [],
+    "global_vertical_spikes_count": 49,
+    "top_vertical_spikes": [
+      {
+        "x": 502,
+        "grad": 38.95,
+        "ratio": 4.812
+      },
+      {
+        "x": 497,
+        "grad": 31.0,
+        "ratio": 4.132
+      },
+      {
+        "x": 361,
+        "grad": 27.56,
+        "ratio": 3.638
+      },
+      {
+        "x": 356,
+        "grad": 23.34,
+        "ratio": 3.055
+      },
+      {
+        "x": 410,
+        "grad": 23.93,
+        "ratio": 2.847
+      },
+      {
+        "x": 480,
+        "grad": 18.6,
+        "ratio": 2.676
+      },
+      {
+        "x": 360,
+        "grad": 19.32,
+        "ratio": 2.609
+      },
+      {
+        "x": 597,
+        "grad": 20.13,
+        "ratio": 2.59
+      },
+      {
+        "x": 604,
+        "grad": 20.42,
+        "ratio": 2.419
+      },
+      {
+        "x": 406,
+        "grad": 21.37,
+        "ratio": 2.35
+      }
+    ]
+  },
+  "completeness_3d": {
+    "pass": true,
+    "ghost_remnant_blobs": [],
+    "missing_prop_blobs": [],
+    "overlay_png": "/home/antigravity/obtusecat12/zhuhaiskingame2/pixel_scenes/zhuhai_courtyard_640/audit_report/audit_3d_completeness_overlay.png"
+  }
+}

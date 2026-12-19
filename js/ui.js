@@ -140,107 +140,137 @@ function drawFlashlight(G) {
     { font: '8px monospace', color: on ? C_ACCENT : '#6a6455', outline: '#000000' });
 }
 
-// 警觉眼睛染色缓存（12×12，SPR.ui_eye 贴图 source-in 染色）
+// 警觉眼睛染色缓存（16×16，SPR.ui_eye 贴图 source-in 染色）
 const eyeCache = {};
 function tintedEye(key, color) {
   const src = SPR.ui_eye;
   if (!src) return null;
-  if (typeof document === 'undefined') return src; // 无 DOM 环境（冒烟测试）直接画原图
+  if (typeof document === 'undefined') return src;
   let c = eyeCache[key];
   if (!c) {
     c = document.createElement('canvas');
-    c.width = 12; c.height = 12;
+    c.width = 16; c.height = 16;
     eyeCache[key] = c;
   }
   const x = c.getContext('2d');
   x.globalCompositeOperation = 'source-over';
-  x.clearRect(0, 0, 12, 12);
+  x.clearRect(0, 0, 16, 16);
   x.drawImage(src, 0, 0);
   x.globalCompositeOperation = 'source-in';
   x.fillStyle = color;
-  x.fillRect(0, 0, 12, 12);
+  x.fillRect(0, 0, 16, 16);
   x.globalCompositeOperation = 'source-over';
   return c;
 }
 
-// 右上警觉眼睛：SPR.ui_eye 贴图，随 detection 从灰变红并自下而上填充，>=1 脉冲闪烁
+// 右上警觉眼睛（眼白随警觉度灰→红，黑色瞳孔与血色虹膜清晰随警觉收缩！）
 function drawEye(G) {
   const ctx = G.ctx;
-  const W = G.W || 426;
+  const W = G.W || 480;
   const d = Math.max(0, Math.min(1, G.detection || 0));
-  const x = W - 21, y = 3;
-  ctx.fillStyle = '#0d0f18';
-  ctx.fillRect(x, y, 16, 16);
+  const x = W - 26, y = 5;
+  ctx.fillStyle = 'rgba(13,15,24,0.88)';
+  ctx.fillRect(x, y, 20, 20);
   const ix = x + 2, iy = y + 2;
   const pulse = d >= 1 ? (0.5 + 0.5 * Math.sin((G.time || 0) * 14)) : 0;
-  // 量化到 16 级：染色结果按颜色缓存，detection 变化时眼睛真的由灰变红
   const dq = Math.round(d * 16) / 16;
-  const baseCol = mixColor([122, 122, 114], [190, 60, 50], dq); // 灰→红
-  const base = tintedEye('base|' + baseCol, baseCol);
+  const scleraCol = mixColor([145, 142, 132], [225, 90, 75], dq);
+  const base = tintedEye('base|' + scleraCol, scleraCol);
+  ctx.globalAlpha = d >= 1 ? (0.65 + 0.35 * pulse) : 1;
   if (base) {
-    ctx.globalAlpha = d >= 1 ? (0.55 + 0.45 * pulse) : 1; // detection>=1 脉冲闪烁
     ctx.drawImage(base, ix, iy);
-    const h = Math.round(12 * d); // 红色填充液位（自下而上）
+    const h = Math.round(16 * d);
     if (h > 0) {
-      const red = tintedEye('fill', '#e03028');
-      ctx.drawImage(red, 0, 12 - h, 12, h, ix, iy + 12 - h, 12, h);
+      const red = tintedEye('fill', '#d8382c');
+      ctx.drawImage(red, 0, 16 - h, 16, h, ix, iy + 16 - h, 16, h);
     }
-    ctx.globalAlpha = 1;
-  } else {
-    // 贴图缺失时的兜底：代码画一只像素眼睛
-    ctx.fillStyle = baseCol;
-    ctx.fillRect(ix + 2, iy + 4, 8, 4);
-    ctx.fillStyle = C_DARK;
-    ctx.fillRect(ix + 5, iy + 4, 2, 4);
   }
-  frame2(ctx, x, y, 16, 16, '#000000', d >= 1 ? '#e03028' : '#6a6455');
+  // 叠加清晰的虹膜、瞳孔（警觉越高瞳孔越紧张收缩）与眼神光
+  const cx = ix + 8, cy = iy + 8;
+  ctx.fillStyle = d >= 0.6 ? '#8c1010' : '#3a2220';
+  ctx.beginPath(); ctx.arc(cx, cy, 3.0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#08080c';
+  const pr = Math.max(1.1, 2.0 - d * 0.7);
+  ctx.beginPath(); ctx.arc(cx, cy, pr, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff4e0';
+  ctx.fillRect(cx - 2, cy - 2, 1, 1);
+  ctx.globalAlpha = 1;
+  frame2(ctx, x, y, 20, 20, '#000000', d >= 1 ? '#e03028' : '#6a6455');
 }
 
-// 底部 4 格背包：图标 + 数量角标 + 选中高亮
+// 底部 4 格背包：14×14 图标 + 数量角标 + 选中高亮
 function drawInventory(G) {
   const ctx = G.ctx;
-  const W = G.W || 426, H = G.H || 240;
+  const W = G.W || 480, H = G.H || 270;
   let inv = [];
   try { inv = inventory() || []; } catch (e) { inv = []; }
-  const n = 4, size = 18, gap = 3;
+  const n = 4, size = 20, gap = 4;
   const total = n * size + (n - 1) * gap;
   const x0 = ((W - total) / 2) | 0;
-  const y = H - size - 4;
+  const y = H - size - 5;
   for (let i = 0; i < n; i++) {
     const x = x0 + i * (size + gap);
     const sel = ((G.selectedSlot | 0) === i);
-    ctx.fillStyle = sel ? 'rgba(42,45,51,0.92)' : 'rgba(18,20,31,0.85)';
+    ctx.fillStyle = sel ? 'rgba(42,45,51,0.92)' : 'rgba(18,20,31,0.82)';
     ctx.fillRect(x, y, size, size);
-    frame2(ctx, x, y, size, size, '#000000', sel ? C_ACCENT : '#5a5448'); // 选中高亮
+    frame2(ctx, x, y, size, size, '#000000', sel ? C_ACCENT : '#5a5448');
     const it = inv[i];
     if (it && ITEMS && ITEMS[it.id]) {
       const icon = SPR[ITEMS[it.id].icon];
-      if (icon) ctx.drawImage(icon, x + 3, y + 3); // 12×12 图标
-      else { ctx.fillStyle = C_ACCENT; ctx.fillRect(x + 5, y + 5, 8, 8); }
-      if (it.n > 1) { // 数量角标
-        text(G, String(it.n), x + size - 2, y + size - 8,
+      if (icon) ctx.drawImage(icon, x + 3, y + 3);
+      else { ctx.fillStyle = C_ACCENT; ctx.fillRect(x + 5, y + 5, 10, 10); }
+      if (it.n > 1) {
+        text(G, String(it.n), x + size - 2, y + size - 9,
           { font: '8px monospace', color: '#f4f0e0', align: 'right', outline: '#000000' });
       }
-      if (sel) { // 选中道具名提示
-        text(G, ITEMS[it.id].name || '', W / 2, y - 10,
+      if (sel) {
+        text(G, ITEMS[it.id].name || '', W / 2, y - 11,
           { font: '8px monospace', color: C_ACCENT, align: 'center', outline: '#000000' });
       }
     }
   }
 }
 
-// 底部消息行：G.msg.text 居中，黑色描边阴影
+// 底部消息行
 function drawMsg(G) {
   const m = G.msg;
   if (!m || !m.text) return;
   if (m.timer !== undefined && !(m.timer > 0)) return;
-  text(G, m.text, (G.W || 426) / 2, (G.H || 240) - 34,
+  text(G, m.text, (G.W || 480) / 2, (G.H || 270) - 42,
     { font: '10px monospace', color: C_TXT, align: 'center', outline: '#000000' });
+}
+
+// 附近可交互物体浮动提示 [E]
+const PROMPT_LABELS = {
+  trash: '翻找垃圾桶', box: '拆开纸箱', cabinet: '躲进木柜',
+  manhole: '钻进井盖', phone: '电话亭存档', gate: '打开小区大门',
+  doorL: '开锁', door: '开关门', bush: '躲进灌木',
+};
+function drawInteractPrompt(G) {
+  const w = G.world, p = G.player;
+  if (!w || !p || typeof w.nearestInteractable !== 'function') return;
+  const near = w.nearestInteractable(p);
+  if (!near) return;
+  let label = near.label;
+  if (!label) {
+    if (near.type === 'door') label = near.open ? '关门' : '开门';
+    else if ((near.type === 'trash' || near.type === 'box') && w.searched && w.searched.has(near.id)) return;
+    else label = PROMPT_LABELS[near.type];
+  }
+  if (!label) return;
+  const camX = Math.round(G.camera.x), camY = Math.round(G.camera.y);
+  const sx = near.x != null ? Math.round(near.x - camX) : Math.round(p.x - camX);
+  const sy = near.y != null ? Math.round(near.y - camY - 26) : Math.round(p.y - camY - 40);
+  const clampedX = Math.max(44, Math.min((G.W || 480) - 44, sx));
+  const clampedY = Math.max(24, Math.min((G.H || 270) - 52, sy));
+  text(G, `[E] ${label}`, clampedX, clampedY,
+    { font: '8px monospace', color: C_ACCENT, align: 'center', outline: '#000000' });
 }
 
 // ================= 导出：每帧 HUD =================
 export function drawUI(G) {
   if (!G || !G.ctx) return;
+  drawInteractPrompt(G);
   drawStamina(G);
   drawObjective(G);
   drawFlashlight(G);

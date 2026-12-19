@@ -1,0 +1,31 @@
+{
+  "reference": "obtusecat12/zhuhaiskingame2/js/world.js",
+  "version": "72x50-v3-master",
+  "grid": [
+    72,
+    50
+  ],
+  "buildings": 7,
+  "objects_total": 281,
+  "trees_empty_pits": 9,
+  "canopy_px_max": 0,
+  "unreachable_after_unlock": [],
+  "player": {
+    "x": 272,
+    "y": 1392,
+    "tx": 8,
+    "ty": 43
+  },
+  "enemy": {
+    "x": 1936,
+    "y": 528,
+    "tx": 60,
+    "ty": 16
+  },
+  "gate": {
+    "x": 2192,
+    "y": 1040,
+    "tx": 68,
+    "ty": 32
+  }
+}

@@ -4,8 +4,8 @@
 // 由 main.js 在启动时通过 setFactories() 注入。
 
 export const G = {
-  W: 426, H: 240, TILE: 16, MAPW: 60, MAPH: 40,
-  canvas: null, ctx: null,
+  W: 480, H: 270, TILE: 32, MAPW: 72, MAPH: 50,
+  canvas: null, ctx: null, glCanvas: null,
   state: 'menu',      // 'menu'|'help'|'playing'|'paused'|'jumpscare'|'dead'|'win'
   time: 0, dt: 0, frame: 0,
   keys: {}, pressed: {},          // keys=持续按住, pressed=本帧刚按下（消费后清除）
@@ -48,7 +48,7 @@ export function setFactories(f) {
 // 序列化：玩家位置/体力/手电、剥皮人位置与状态、keysCollected、背包、
 // world.searched（Set→数组，含已搜容器）、barricades、选中格、统计。
 // ---------------------------------------------------------------------------
-const SAVE_KEY = 'zh-skinner-save';
+const SAVE_KEY = 'zh-skinner-save-v2';
 const ENEMY_STATES = new Set(['patrol', 'suspect', 'chase', 'search', 'return', 'guard']);
 
 export function saveGame(G) {
@@ -57,7 +57,7 @@ export function saveGame(G) {
     if (!w || !p) return false;
     const inv = factories.inventory ? factories.inventory() : [];
     const data = {
-      v: 1,
+      v: 2,
       player: {
         x: p.x, y: p.y,
         stamina: (typeof p.stamina === 'number') ? p.stamina : 100,
@@ -217,7 +217,7 @@ function applySave(G, s) {
       if (w.solidTile(tx, ty)) continue;          // 不恢复进墙体/实体物
       if (w.barricadeAt(tx, ty)) continue;        // 不重叠
       w.barricades.push({
-        tx, ty, x: tx * G.TILE + 8, y: ty * G.TILE + 8,
+        tx, ty, x: tx * G.TILE + G.TILE / 2, y: ty * G.TILE + G.TILE / 2,
         hp: (b.hp == null ? 3 : Math.max(1, Math.min(3, b.hp | 0))),
       });
     }

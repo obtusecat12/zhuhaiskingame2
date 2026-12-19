@@ -1,10 +1,10 @@
-// js/engine.js — 开发者C：渲染引擎（输入 / 摄像机 / 场景渲染 / 光照 / 扫描线）
-// 严格遵循 DESIGN.md §6.1。只允许 import state/sprites/audio/world/items。
-import { SPR } from './sprites.js';
+// js/engine.js — 深度重置渲染引擎：大师级 4×4 无缝宏观地表 / G-Buffer 合成 / Y-Sort 3/4 透视 / WebGL2 像素延迟光照
+import { SPR, SPR_N, SPR_M } from './sprites.js';
+import { SURF } from './assets_loader.js';
 import { Audio } from './audio.js';
-import { MAP } from './world.js';
+import { TILE } from './world.js';
+import { DeferredGLRenderer } from './renderer_gl.js';
 
-// ---------- 输入（§3） ----------
 const PREVENT = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space']);
 
 export function initInput(canvas, G) {
@@ -16,354 +16,827 @@ export function initInput(canvas, G) {
   const startAudio = () => {
     if (G.audioStarted) return;
     G.audioStarted = true;
-    try { Audio.init(); Audio.startAmbient(); } catch (_) { /* 音频未就绪时静默 */ }
+    try { Audio.init(); Audio.startAmbient(); } catch (_) { /* 静默 */ }
   };
 
   target.addEventListener('keydown', (e) => {
     const code = e.code || e.key;
-    if (PREVENT.has(code) && e.preventDefault) e.preventDefault(); // 阻止方向键/空格滚动页面
+    if (PREVENT.has(code) && e.preventDefault) e.preventDefault();
     if (e.repeat) return;
     G.keys[code] = true;
-    G.pressed[code] = true; // 本帧刚按下，消费后由使用方/主循环清除
+    G.pressed[code] = true;
     startAudio();
   });
   target.addEventListener('keyup', (e) => {
     G.keys[e.code || e.key] = false;
   });
-  target.addEventListener('blur', () => { // 切窗防卡键
+  target.addEventListener('blur', () => {
     G.keys = {};
     G.pressed = {};
   });
   target.addEventListener('pointerdown', startAudio);
 }
 
-// ---------- 摄像机（§6.1：跟随玩家，夹紧地图边界） ----------
+// ---------- 摄像机（跟随玩家，像素对齐防闪烁） ----------
 export function updateCamera(G) {
   const p = G.player;
   if (!p) return;
-  const maxX = G.MAPW * G.TILE - G.W;
-  const maxY = G.MAPH * G.TILE - G.H;
-  G.camera.x = Math.max(0, Math.min(maxX, Math.round(p.x - G.W / 2)));
-  G.camera.y = Math.max(0, Math.min(maxY, Math.round(p.y - G.H / 2)));
+  const maxX = Math.max(0, G.MAPW * G.TILE - G.W);
+  const maxY = Math.max(0, G.MAPH * G.TILE - G.H);
+  const tx = Math.max(0, Math.min(maxX, p.x - G.W / 2));
+  const ty = Math.max(0, Math.min(maxY, p.y - G.H / 2));
+  G.camera.x += (tx - G.camera.x) * 0.22;
+  G.camera.y += (ty - G.camera.y) * 0.22;
+  if (Math.abs(tx - G.camera.x) < 0.4) G.camera.x = tx;
+  if (Math.abs(ty - G.camera.y) < 0.4) G.camera.y = ty;
 }
 
-// ---------- 瓦片查询（兼容 world.tiles 多种结构，回退到 MAP） ----------
-// 数值编码图例：索引必须与 world.js 的 TILE 枚举一致——
-// VOID:0 WALL:1 WIN_LIT:2 WIN_DARK:3 SHUTTER:4 ROAD:5 SIDEWALK:6 GRASS:7
-// BUSH:8 FLOOR:9 DOOR:10 DOOR_LOCKED:11 TRASH:12 BOX:13 CABINET:14
-// MANHOLE:15 PHONE:16 GATE:17（world.tiles 为 Uint8Array，tileAt 返回数值）
-const LEGEND = [' ', '#', 'w', 'u', 'S', '.', ',', 'g', 'B', 'f', 'D', 'L', 'T', 'X', 'C', 'M', 'P', 'G'];
+// ---------- 离屏三缓冲 G-Buffer 画布 ----------
+let glRenderer = null;
+let glFailed = false;
+let gBuf = null;
 
-function tileChar(G, tx, ty) {
-  if (tx < 0 || ty < 0 || tx >= G.MAPW || ty >= G.MAPH) return ' ';
-  const w = G.world;
-  if (w) {
-    if (typeof w.tileAt === 'function') {
-      const c = w.tileAt(tx, ty);
-      if (c != null) return typeof c === 'number' ? (LEGEND[c] || ' ') : c;
+function ensureGBuf(G) {
+  if (!gBuf && typeof document !== 'undefined') {
+    const mk = () => {
+      const c = document.createElement('canvas');
+      c.width = G.W; c.height = G.H;
+      const g = c.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      return { c, g };
+    };
+    gBuf = { a: mk(), n: mk(), m: mk() };
+  }
+  return gBuf;
+}
+
+function ensureGL(G) {
+  if (glRenderer || glFailed || !G.glCanvas) return glRenderer;
+  try {
+    glRenderer = new DeferredGLRenderer(G.glCanvas, G.W, G.H);
+  } catch (err) {
+    glFailed = true;
+    if (typeof console !== 'undefined') console.warn('WebGL2 fallback:', err);
+  }
+  return glRenderer;
+}
+
+// 同步向 Albedo / Normal / Material 三张 G-Buffer 绘制一个精灵
+function stamp(gb, name, dx, dy) {
+  const sa = SPR[name];
+  if (!sa) return;
+  dx = Math.round(dx); dy = Math.round(dy);
+  gb.a.g.drawImage(sa, dx, dy);
+  const sn = SPR_N[name];
+  if (sn) gb.n.g.drawImage(sn, dx, dy);
+  const sm = SPR_M[name];
+  if (sm) gb.m.g.drawImage(sm, dx, dy);
+}
+
+// 从 128×128 (4×4 无缝宏观地表) 按世界格坐标直接切块采样，彻底消除 32×32 网格重复感！
+function stampSurf(gb, key, tx, ty, dx, dy) {
+  const s = SURF[key];
+  if (!s) return false;
+  const sx = (tx & 3) * 32, sy = (ty & 3) * 32;
+  dx = Math.round(dx); dy = Math.round(dy);
+  gb.a.g.drawImage(s.a, sx, sy, 32, 32, dx, dy, 32, 32);
+  gb.n.g.drawImage(s.n, sx, sy, 32, 32, dx, dy, 32, 32);
+  gb.m.g.drawImage(s.m, sx, sy, 32, 32, dx, dy, 32, 32);
+  return true;
+}
+
+function hash4(tx, ty) {
+  let h = (Math.imul(tx, 374761393) + Math.imul(ty, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) & 3;
+}
+
+function surfKeyForTile(w, tx, ty, t) {
+  switch (t) {
+    case TILE.ROAD: return (ty === 16 || ty === 32) ? 'roadline' : 'asphalt';
+    case TILE.SIDEWALK: return 'sidewalk';
+    case TILE.COURTYARD: return 'courtyard';
+    case TILE.GRASS:
+    case TILE.BUSH: return 'grass';
+    case TILE.FLOOR: return 'wood';
+    case TILE.TERRAZZO: return 'terrazzo';
+    case TILE.KTILE: return 'ktile';
+    case TILE.WALL: return (w.wallKindAt(tx, ty) === 0) ? 'roof' : null;
+    default: return null;
+  }
+}
+
+// ---------- 瓦片名解析（外墙/门窗/广告/剥落红砖多变体） ----------
+function tileSpriteName(G, w, tx, ty, t) {
+  const v4 = hash4(tx, ty);
+  switch (t) {
+    case TILE.ROAD:
+      if (ty === 16 || ty === 32) return 't_roadline';
+      return 't_asphalt_' + v4;
+    case TILE.SIDEWALK: return 't_sidewalk_' + v4;
+    case TILE.COURTYARD: return 't_courtyard_' + v4;
+    case TILE.GRASS:
+    case TILE.BUSH: return 't_grass_' + v4;
+    case TILE.FLOOR: return 't_floor_' + v4;
+    case TILE.TERRAZZO: return 't_terrazzo_' + v4;
+    case TILE.KTILE: return 't_ktile';
+    case TILE.LOW_WALL: return (v4 & 1) && SPR.t_lowWall_1 ? 't_lowWall_1' : 't_lowWall';
+    case TILE.WIN_LIT: return 't_wallWin';
+    case TILE.WIN_DARK: return 't_wallWinOff';
+    case TILE.SHUTTER: return 't_shutter';
+    case TILE.DOOR_LOCKED: return 't_doorLocked';
+    case TILE.GATE: return 't_gate';
+    case TILE.DOOR: {
+      const d = w.doorAt(tx, ty);
+      const v = d && d.variant != null ? ((d.variant | 0) % 3 + 3) % 3 : 0;
+      return (d && !d.open) ? ('t_doorClosed_' + v) : ('t_door_' + v);
     }
-    const t = w.tiles;
-    if (t) {
-      const row = t[ty];
-      if (typeof row === 'string') return row[tx] || ' ';
-      if (row != null) {
-        const c = Array.isArray(row) || ArrayBuffer.isView(row) ? row[tx] : t[ty * G.MAPW + tx];
-        if (c != null) return typeof c === 'number' ? (LEGEND[c] || ' ') : c;
+    case TILE.WALL: {
+      const kind = w.wallKindAt(tx, ty);
+      const v = w.wallVariantAt(tx, ty);
+      if (kind === 0) return 't_wallTop_' + v4;
+      if (kind === 2) return 't_wallIn' + (v >= 0 && v <= 3 ? v : 0);
+      if (v >= 1 && v <= 3) return 't_wallAd' + v;
+      return (hashN(tx, ty, 13) === 0 && SPR.t_wall_peel) ? 't_wall_peel' : ('t_wall_' + v4);
+    }
+    default: return null;
+  }
+}
+
+const WALL_SET = new Set([TILE.WALL, TILE.WIN_LIT, TILE.WIN_DARK, TILE.SHUTTER, TILE.DOOR_LOCKED]);
+
+function hashN(tx, ty, mod) {
+  let h = (Math.imul(tx, 374761393) + Math.imul(ty, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) % mod;
+}
+
+// ---------- 瓦片层 + 4×4 无缝宏观贴图 + 无缝邻接女儿墙 + 潮湿墙根自然过渡 ----------
+function drawTiles(G, gb, camX, camY) {
+  const w = G.world, T = G.TILE;
+  const tx0 = Math.max(0, Math.floor(camX / T) - 1);
+  const ty0 = Math.max(0, Math.floor(camY / T) - 1);
+  const tx1 = Math.min(G.MAPW - 1, Math.ceil((camX + G.W) / T) + 1);
+  const ty1 = Math.min(G.MAPH - 1, Math.ceil((camY + G.H) / T) + 1);
+  const ga = gb.a.g, gm = gb.m.g;
+
+  for (let ty = ty0; ty <= ty1; ty++) {
+    for (let tx = tx0; tx <= tx1; tx++) {
+      const t = w.tileAt(tx, ty);
+      if (t === TILE.VOID) continue;
+      const sx = tx * T - camX;
+      const sy = ty * T - camY;
+      const sk = surfKeyForTile(w, tx, ty, t);
+      if (!sk || !stampSurf(gb, sk, tx, ty, sx, sy)) {
+        const name = tileSpriteName(G, w, tx, ty, t);
+        if (name) stamp(gb, name, sx, sy);
+      }
+
+      // 1) 无缝邻接屋顶女儿墙压顶（只在建筑外轮廓绘制压顶檐口，屋顶浑然一体）
+      if (t === TILE.WALL && w.wallKindAt(tx, ty) === 0) {
+        const isW = (nx, ny) => WALL_SET.has(w.tileAt(nx, ny));
+        if (!isW(tx, ty - 1)) {
+          ga.fillStyle = '#3c424d'; ga.fillRect(sx, sy, T, 2);
+          ga.fillStyle = '#505764'; ga.fillRect(sx, sy, T, 1);
+          ga.fillStyle = 'rgba(8,10,16,0.45)'; ga.fillRect(sx, sy + 2, T, 2);
+        }
+        if (!isW(tx, ty + 1)) {
+          ga.fillStyle = '#181b22'; ga.fillRect(sx, sy + T - 2, T, 2);
+          ga.fillStyle = '#363c46'; ga.fillRect(sx, sy + T - 3, T, 1);
+        }
+        if (!isW(tx - 1, ty)) {
+          ga.fillStyle = '#383e48'; ga.fillRect(sx, sy, 2, T);
+          ga.fillStyle = '#4b5260'; ga.fillRect(sx, sy, 1, T);
+        }
+        if (!isW(tx + 1, ty)) {
+          ga.fillStyle = '#1b1f27'; ga.fillRect(sx + T - 2, sy, 2, T);
+        }
+      }
+
+      // 2) 北侧实体墙根柔和投影（立体接地）
+      if (!WALL_SET.has(t) && ty > 0 && WALL_SET.has(w.tileAt(tx, ty - 1))) {
+        ga.fillStyle = 'rgba(6,8,14,0.42)';
+        ga.fillRect(sx, sy, T, 4);
+        ga.fillStyle = 'rgba(6,8,14,0.20)';
+        ga.fillRect(sx, sy + 4, T, 3);
+      }
+
+      // 3) 道路与人行道边缘路缘石 + 潮湿暗水沟过渡带
+      if (t === TILE.ROAD && ty > 0 && w.tileAt(tx, ty - 1) === TILE.SIDEWALK) {
+        ga.fillStyle = '#545a62'; ga.fillRect(sx, sy, T, 2);
+        ga.fillStyle = 'rgba(0,0,0,0.42)'; ga.fillRect(sx, sy + 2, T, 2);
+        if (hashN(tx, ty, 3) !== 0) {
+          ga.fillStyle = 'rgba(10,15,24,0.38)'; ga.fillRect(sx, sy + 3, T, 4);
+          gm.fillStyle = 'rgb(0,160,0)'; gm.fillRect(sx, sy + 3, T, 4);
+        }
+      }
+      if (t === TILE.SIDEWALK && ty > 0 && w.tileAt(tx, ty - 1) === TILE.ROAD) {
+        ga.fillStyle = '#5f656e'; ga.fillRect(sx, sy, T, 2);
       }
     }
   }
-  const mrow = MAP && MAP[ty];
-  return (mrow && mrow[tx]) || ' ';
 }
 
-// 瓦片字符 → 贴图名（§4/§5 对应表；含 T/X/C/M/P 等物件格的地面衬底）
-const TILE_SPR = {
-  '#': 't_wall', 'w': 't_wallWin', 'u': 't_wallWinOff', 'S': 't_shutter',
-  '.': 't_asphalt', ',': 't_sidewalk', 'g': 't_grass', 'B': 't_grass',
-  'T': 't_sidewalk', 'X': 't_sidewalk', 'C': 't_floor', 'D': 't_door',
-  'L': 't_doorLocked', 'M': 't_asphalt', 'P': 't_sidewalk', 'G': 't_gate',
-  'f': 't_floor', 'E': 't_asphalt', '@': 't_sidewalk', ' ': null,
-};
-// 物件类型 → 贴图名（§5.2 world.objects）
+// 物件类型 → 精灵名映射
 const OBJ_SPR = {
   trash: 'o_trash', box: 'o_box', cabinet: 'o_cabinet', manhole: 'o_manhole',
   phone: 'o_phone', lamp: 'o_lamp', lampOff: 'o_lampOff', gate: 'o_gate_big',
-  doorL: 't_doorLocked', door: 't_door', bush: 'o_bush', bike: 'o_bike',
-  pole: 'o_pole', board: 'o_board', shop: 'o_shop', roadline: 't_roadline',
-  shop2: 'o_shop2', awning: 'o_awning', fencegate: 'o_fencegate', billboard: 'o_billboard',
+  bush: 'o_bush', bike: 'o_bike', pole: 'o_pole', board: 'o_board',
+  awning: 'o_awning', fencegate: 'o_fencegate', billboard: 'o_billboard',
+  slogan: 'o_slogan', ac_unit: 'o_ac_unit',
+  sign_shop: 'o_sign_shop', sign_barber: 'o_sign_barber',
+  sign_video: 'o_sign_video', sign_tobacco: 'o_sign_tobacco',
+  mailbox: 'o_mailbox', bike_shed: 'o_bike_shed',
+  pingpong: 'o_pingpong', stone_table: 'o_stone_table',
+  clothesline: 'o_clothesline', tree: 'o_tree',
+  puddle: 'o_puddle', blood_stain: 'o_blood_stain',
+  bed: 'o_bed', desk_lamp: 'o_desk_lamp', table: 'o_table',
+  mahjong: 'o_mahjong', tv: 'o_tv', fan: 'o_fan',
+  stove: 'o_stove', sink: 'o_sink', sewing: 'o_sewing',
+  bookshelf: 'o_bookshelf', sofa: 'o_sofa', butcher_table: 'o_butcher_table',
+  counter: 'o_counter', crates: 'o_crates', shelf: 'o_shelf',
+  barber_chair: 'o_barber_chair', bench: 'o_bench', hall_light: 'o_hall_light',
+  tricycle: 'o_tricycle', stall_table: 'o_stall_table', water_tap: 'o_water_tap',
+  coal_pile: 'o_coal_pile', trash_bags: 'o_trash_bags', clutter_pots: 'o_clutter_pots',
+  bamboo_broom: 'o_bamboo_broom', drain: 'o_drain', slippers_mat: 'o_slippers_mat',
 };
 
-function spr(name) { return name ? SPR[name] : null; }
+const UNIT_MAP = { '1栋': 'o_unit_1', '2栋': 'o_unit_2', '3栋': 'o_unit_3', '4栋': 'o_unit_4', '5栋': 'o_unit_5' };
 
-// ---------- 瓦片层 ----------
-function drawTiles(G, ctx) {
-  const T = G.TILE, cam = G.camera;
-  const tx0 = Math.max(0, (cam.x / T) | 0);
-  const ty0 = Math.max(0, (cam.y / T) | 0);
-  const tx1 = Math.min(G.MAPW - 1, ((cam.x + G.W) / T + 1) | 0);
-  const ty1 = Math.min(G.MAPH - 1, ((cam.y + G.H) / T + 1) | 0);
-  for (let ty = ty0; ty <= ty1; ty++) {
-    for (let tx = tx0; tx <= tx1; tx++) {
-      const ch = tileChar(G, tx, ty);
-      if (ch === ' ') continue; // 虚空，保留底色
-      let name = TILE_SPR[ch];
-      if (ch === '.' && ((tx * 7 + ty * 13) % 4 === 0)) name = 't_asphalt2'; // 沥青噪点变化
-      if (ch === '#') { // 外墙小广告变体（反馈6）：world.wallVar 确定性分配
-        const v = (G.world && typeof G.world.wallVariantAt === 'function')
-          ? G.world.wallVariantAt(tx, ty) | 0 : 0;
-        if (v >= 1 && v <= 3) name = 't_wallAd' + v;
-      }
-      if (ch === 'D') { // 门按开闭状态+颜色变体选贴图（反馈2/5）
-        const d = G.world && typeof G.world.doorAt === 'function' ? G.world.doorAt(tx, ty) : null;
-        const v = d && d.variant != null ? ((d.variant | 0) % 3 + 3) % 3 : 0;
-        name = (d && !d.open) ? ('t_doorClosed_' + v) : ('t_door_' + v);
-      }
-      const s = spr(name);
-      if (s) ctx.drawImage(s, tx * T, ty * T);
-      else { ctx.fillStyle = '#1d2026'; ctx.fillRect(tx * T, ty * T, T, T); }
-      if (ch === 'B') { // 灌木：草地衬底 + 灌木贴图
-        const b = spr('o_bush');
-        if (b) ctx.drawImage(b, tx * T, ty * T);
-      }
+function sprNameForObj(o, time) {
+  if (o.type === 'barber_pole') return 'o_barber_pole_' + ((Math.floor(time * 7) % 4 + 4) % 4);
+  if (o.type === 'unit_sign') return UNIT_MAP[o.label] || 'o_unit_1';
+  if (o.type === 'lamp' && o.on === false) return 'o_lampOff';
+  if (o.type === 'puddle') return 'o_puddle_' + (((o.tx * 3 + o.ty) % 3 + 3) % 3);
+  return o.spr || OBJ_SPR[o.type] || null;
+}
+
+// ---------- 3态多层建筑遮挡切层逻辑 ----------
+// full     : 户外正常态 → 完整 2F~5F 竖条黑缝马赛克立面 + 屋顶水箱 + 1层顶盖
+// behind   : 玩家走到该栋北侧马路/巷弄 → 仅隐去 2F+ 高层防挡路，1层顶盖保持完全封闭不露内部！
+// interior : 玩家进入该栋建筑内部 → 整栋隐去 2F+ 与 1层顶盖，露出完整 1层房间与正透视家具！
+export function updateBuildingCutaway(G, instant = false) {
+  const w = G.world, p = G.player;
+  if (!w || !w.buildings || !p) return;
+  const T = G.TILE || 32;
+  const ptx = Math.floor(p.x / T);
+  const pty = Math.floor(p.y / T);
+  const snap = instant || !!G.__snapCutaway;
+  if (G.__snapCutaway) G.__snapCutaway = false;
+
+  for (let i = 0; i < w.buildings.length; i++) {
+    const B = w.buildings[i];
+    const inside = (ptx >= B.x0 && ptx <= B.x1 && pty >= B.y0 && pty <= B.y1);
+    const overhangTiles = B.facadeH > 0 ? (Math.ceil(B.facadeH / T) + 1) : 0;
+    const behind = !inside && overhangTiles > 0
+      && ptx >= B.x0 - 1 && ptx <= B.x1 + 1
+      && pty >= B.y0 - overhangTiles && pty <= B.y0 - 1;
+
+    B.mode = inside ? 'interior' : (behind ? 'behind' : 'full');
+    const targetUpper = (B.mode === 'full') ? 1 : 0;
+    const targetRoofCap = (B.mode === 'interior') ? 0 : 1;
+
+    if (snap) {
+      B.upperAlpha = targetUpper;
+      B.roofCapAlpha = targetRoofCap;
+    } else {
+      B.upperAlpha += (targetUpper - B.upperAlpha) * 0.18;
+      if (Math.abs(targetUpper - B.upperAlpha) < 0.02) B.upperAlpha = targetUpper;
+      B.roofCapAlpha += (targetRoofCap - B.roofCapAlpha) * 0.24;
+      if (Math.abs(targetRoofCap - B.roofCapAlpha) < 0.02) B.roofCapAlpha = targetRoofCap;
     }
   }
 }
 
-// ---------- 物件层（含路灯回退、大门招牌回退） ----------
-function drawObjects(G, ctx) {
-  const w = G.world;
-  if (!w) return;
-  let hasLampObj = false, hasGateObj = false;
-  const objs = w.objects || [];
-  for (let i = 0; i < objs.length; i++) {
-    const o = objs[i];
-    if (!o || o.removed) continue;
-    if (o.type === 'door') continue; // 门由瓦片层按开闭状态绘制（t_door/t_doorClosed）
-    if (o.type === 'lamp') hasLampObj = true;
-    if (o.type === 'gate') hasGateObj = true;
-    let name = o.spr || OBJ_SPR[o.type];
-    if (o.type === 'lamp' && o.on === false) name = 'o_lampOff';
-    const s = spr(name);
-    if (!s) continue;
-    // 统一锚点：o.x/o.y 为所在格像素中心，贴图底部对齐格底（y+8）
-    ctx.drawImage(s, Math.round(o.x - s.width / 2), Math.round(o.y + 8 - s.height));
-  }
-  // 回退：若 objects 未含路灯/大门，用 world.lamps / world.gate 绘制
-  if (!hasLampObj && Array.isArray(w.lamps)) {
-    const s = spr('o_lamp');
-    if (s) for (const l of w.lamps) ctx.drawImage(s, Math.round(l.x - 8), Math.round(l.y + 8 - s.height));
-  }
-  if (!hasGateObj && w.gate) {
-    const s = spr('o_gate_big');
-    if (s) ctx.drawImage(s, Math.round(w.gate.x - s.width / 2), Math.round(w.gate.y + 8 - s.height));
-  }
-}
+// 绘制单栋建筑的「1层封闭顶盖 + 2F~5F 竖条黑缝马赛克高立面 + 抬升天台女儿墙与水箱」
+function drawBuildingCutaway(G, gb, B, camX, camY) {
+  if (B.roofCapAlpha <= 0.02 && B.upperAlpha <= 0.02) return;
+  const T = G.TILE, w = G.world;
+  const ga = gb.a.g, gn = gb.n.g, gm = gb.m.g;
+  const bx = Math.round(B.x0 * T - camX);
+  const bw = (B.x1 - B.x0 + 1) * T;
+  const by0 = Math.round(B.y0 * T - camY);
+  const by1 = Math.round(B.y1 * T - camY);
+  const roofH = (B.y1 - B.y0) * T;
+  const fh = B.facadeH || 0;
 
-// ---------- 木板障碍层 ----------
-function drawBarricades(G, ctx) {
-  const w = G.world;
-  const arr = (w && w.barricades) || [];
-  const s = spr('o_plank');
-  for (const b of arr) {
-    if (!b) continue;
-    const x = Math.round(b.x - 8), y = Math.round(b.y - 8);
-    if (s) ctx.drawImage(s, x, y);
-    else { ctx.fillStyle = '#5a4232'; ctx.fillRect(x, y, 16, 16); }
-    const hp = b.hp == null ? 3 : b.hp;
-    if (hp < 3) { // 损伤裂纹
-      ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(x + 2, y + 3); ctx.lineTo(x + 13, y + 12);
-      if (hp < 2) { ctx.moveTo(x + 12, y + 2); ctx.lineTo(x + 4, y + 13); }
-      ctx.stroke();
+  if (bx + bw < -32 || bx > G.W + 32 || by1 < -32 || (by0 - fh - 48) > G.H + 32) return;
+
+  const roofSurf = SURF.roof;
+
+  // 辅助：平铺无缝混凝土天台材质并画女儿墙压顶
+  const drawRoofDeck = (rx, ry, rw, rh, alpha, writeOcc) => {
+    if (alpha <= 0.02 || rw <= 0 || rh <= 0) return;
+    const vx0 = Math.max(0, rx), vy0 = Math.max(0, ry);
+    const vx1 = Math.min(G.W, rx + rw), vy1 = Math.min(G.H, ry + rh);
+    if (vx1 <= vx0 || vy1 <= vy0) return;
+
+    ga.save();
+    ga.globalAlpha = alpha;
+    if (roofSurf) {
+      const startTx = Math.floor((vx0 - rx) / T);
+      const endTx = Math.floor((vx1 - 1 - rx) / T);
+      const startTy = Math.floor((vy0 - ry) / T);
+      const endTy = Math.floor((vy1 - 1 - ry) / T);
+      for (let ty = startTy; ty <= endTy; ty++) {
+        for (let tx = startTx; tx <= endTx; tx++) {
+          const sx = ((B.x0 + tx) & 3) * 32;
+          const sy = ((B.y0 + ty) & 3) * 32;
+          const dx = rx + tx * T, dy = ry + ty * T;
+          ga.drawImage(roofSurf.a, sx, sy, 32, 32, dx, dy, 32, 32);
+          if (writeOcc && alpha > 0.45) {
+            gn.drawImage(roofSurf.n, sx, sy, 32, 32, dx, dy, 32, 32);
+            gm.drawImage(roofSurf.m, sx, sy, 32, 32, dx, dy, 32, 32);
+          }
+        }
+      }
+    } else {
+      ga.fillStyle = '#252932';
+      ga.fillRect(vx0, vy0, vx1 - vx0, vy1 - vy0);
+      if (writeOcc && alpha > 0.45) {
+        gm.fillStyle = 'rgb(0,22,255)';
+        gm.fillRect(vx0, vy0, vx1 - vx0, vy1 - vy0);
+      }
     }
-  }
-}
+    // 水泥女儿墙立体压顶檐口（像素硬边，零曲线！）
+    ga.fillStyle = '#4e5563'; ga.fillRect(rx, ry, rw, 2);
+    ga.fillStyle = '#363c48'; ga.fillRect(rx, ry + 2, rw, 2);
+    ga.fillStyle = 'rgba(8,10,16,0.52)'; ga.fillRect(rx, ry + 4, rw, 3);
+    ga.fillStyle = '#444b58'; ga.fillRect(rx, ry, 2, rh);
+    ga.fillStyle = '#181c24'; ga.fillRect(rx + rw - 2, ry, 2, rh);
+    ga.fillStyle = '#161a22'; ga.fillRect(rx, ry + rh - 2, rw, 2);
+    ga.fillStyle = '#383f4c'; ga.fillRect(rx, ry + rh - 3, rw, 1);
+    ga.restore();
+  };
 
-// ---------- 投掷中的鞭炮 ----------
-// world/items 侧字段名契约未定，做宽容探测：G.throwns / world.throwns / world.crackers
-function drawThrowns(G, ctx) {
-  const w = G.world || {};
-  const list = G.throwns || w.throwns || w.crackers || [];
-  const s = spr('i_cracker');
-  for (const c of list) {
-    if (!c) continue;
-    const x = Math.round(c.x), y = Math.round(c.y);
-    ctx.fillStyle = 'rgba(0,0,0,0.3)';
-    ctx.fillRect(x - 3, y + 4, 6, 2);
-    if (s) ctx.drawImage(s, x - 6, y - 6);
-    else { ctx.fillStyle = '#8a1a1a'; ctx.fillRect(x - 2, y - 2, 4, 4); }
-  }
-}
-
-// ---------- 人物 ----------
-function drawActorShadow(ctx, x, y) {
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  ctx.beginPath();
-  ctx.ellipse(x, y + 6, 6, 2, 0, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function drawPlayer(G, ctx) {
-  const p = G.player;
-  if (!p || p.hidden) return; // 躲藏时不绘制（柜/灌木遮挡）
-  const s = spr('p_' + p.dir + (p.frame | 0)) || spr('p_down0');
-  drawActorShadow(ctx, Math.round(p.x), Math.round(p.y));
-  if (s) ctx.drawImage(s, Math.round(p.x - 8), Math.round(p.y - 17)); // 16×24，脚底对齐碰撞盒底
-}
-
-function drawEnemy(G, ctx) {
-  const e = G.enemy;
-  if (!e) return;
-  const s = spr('e_' + e.dir + (e.frame | 0)) || spr('e_down0');
-  drawActorShadow(ctx, Math.round(e.x), Math.round(e.y));
-  if (s) ctx.drawImage(s, Math.round(e.x - 8), Math.round(e.y - 17));
-}
-
-// ---------- 光照（§6.1 核心氛围） ----------
-let lightCanvas = null, lctx = null;
-const lampPhase = new WeakMap(); // 每盏灯固定随机相位
-const lightCache = new WeakMap(); // world → 光源列表缓存
-
-function ensureLightCanvas(G) {
-  if (!lightCanvas && typeof document !== 'undefined') {
-    lightCanvas = document.createElement('canvas');
-    lightCanvas.width = G.W;
-    lightCanvas.height = G.H;
-    lctx = lightCanvas.getContext('2d');
-  }
-  return lctx;
-}
-
-function phaseFor(lamp) {
-  let ph = lampPhase.get(lamp);
-  if (ph == null) { ph = Math.random() * Math.PI * 2; lampPhase.set(lamp, ph); }
-  return ph;
-}
-
-// 光源列表：优先 world.lamps / world.windows；缺失时从 objects / 瓦片回退推导
-function lightSources(G) {
-  const w = G.world;
-  if (!w) return { lamps: [], windows: [] };
-  let c = lightCache.get(w);
-  if (!c) {
-    let lamps = Array.isArray(w.lamps) && w.lamps.length ? w.lamps : null;
-    if (!lamps) {
-      lamps = (w.objects || [])
-        .filter((o) => o && o.type === 'lamp' && o.on !== false)
-        .map((o) => ({ x: o.x, y: o.y }));
-    }
-    let windows = Array.isArray(w.windows) && w.windows.length ? w.windows : null;
-    if (!windows) {
-      windows = [];
-      for (let ty = 0; ty < G.MAPH; ty++) {
-        for (let tx = 0; tx < G.MAPW; tx++) {
-          if (tileChar(G, tx, ty) === 'w') windows.push({ x: tx * G.TILE + 8, y: ty * G.TILE + 8 });
+  // A) 1层封闭顶盖（在 behind 态或 full 态下 100% 封住1层室内房间与家具，绝不漏出内部！）
+  if (B.roofCapAlpha > 0.02) {
+    drawRoofDeck(bx, by0, bw, roofH, B.roofCapAlpha, true);
+    // 若北墙或东西侧墙有门，在1层顶盖对应边缘留一个清晰门眉凹口提示入口位置
+    if (B.roofCapAlpha > 0.5) {
+      ga.fillStyle = '#232830';
+      for (let tx = B.x0; tx <= B.x1; tx++) {
+        if (w.tileAt(tx, B.y0) === TILE.DOOR) {
+          const dx = Math.round(tx * T - camX);
+          ga.fillStyle = '#6c5a44'; ga.fillRect(dx + 4, by0, 24, 3);
+          ga.fillStyle = '#151820'; ga.fillRect(dx + 6, by0 + 3, 20, 2);
         }
       }
     }
-    c = { lamps, windows };
-    lightCache.set(w, c);
   }
-  return c;
+
+  // B) 2F~5F 多层外立面 + 抬升天台 + 屋顶水箱天线（仅在 full 态显示，behind/interior 态整栋隐去2层以上！）
+  if (fh > 0 && B.upperAlpha > 0.02) {
+    const topY = by1 - fh;
+    const elevRoofY = by0 - fh;
+
+    // B1) 抬升屋顶天台（带女儿墙压顶与屋顶老式混凝土水箱/鱼骨电视天线）
+    drawRoofDeck(bx, elevRoofY, bw, roofH, B.upperAlpha, false);
+    if (B.hasRoofTank && SPR.o_roof_tank && B.upperAlpha > 0.25) {
+      ga.save();
+      ga.globalAlpha = B.upperAlpha;
+      const tk = SPR.o_roof_tank;
+      const tx1 = Math.round(bx + bw * 0.26 - tk.width / 2);
+      const ty1 = Math.round(elevRoofY + roofH * 0.48 - tk.height / 2);
+      if (tx1 + tk.width > -16 && tx1 < G.W + 16 && ty1 + tk.height > -16 && ty1 < G.H + 16) {
+        ga.drawImage(tk, tx1, ty1);
+        if (B.upperAlpha > 0.55) {
+          if (SPR_N.o_roof_tank) gn.drawImage(SPR_N.o_roof_tank, tx1, ty1);
+          if (SPR_M.o_roof_tank) gm.drawImage(SPR_M.o_roof_tank, tx1, ty1);
+        }
+      }
+      if (bw >= 540) {
+        const tx2 = Math.round(bx + bw * 0.72 - tk.width / 2);
+        const ty2 = Math.round(elevRoofY + roofH * 0.36 - tk.height / 2);
+        if (tx2 + tk.width > -16 && tx2 < G.W + 16 && ty2 + tk.height > -16 && ty2 < G.H + 16) {
+          ga.drawImage(tk, tx2, ty2);
+          if (B.upperAlpha > 0.55) {
+            if (SPR_N.o_roof_tank) gn.drawImage(SPR_N.o_roof_tank, tx2, ty2);
+            if (SPR_M.o_roof_tank) gm.drawImage(SPR_M.o_roof_tank, tx2, ty2);
+          }
+        }
+      }
+      ga.restore();
+    }
+
+    // B2) 2F~5F 竖条黑缝马赛克无缝外立面（支持 2层=48px, 4层=96px, 5层=128px！）
+    const fa = SPR.facade_upper, fn = SPR_N.facade_upper, fm = SPR_M.facade_upper;
+    if (fa) {
+      const sw = fa.width; // 384
+      const drawBand = (srcY, bandH, dstY, xShift) => {
+        if (dstY + bandH < 0 || dstY > G.H) return;
+        let drawn = 0;
+        while (drawn < bw) {
+          const sx = (B.facadeOff + xShift + drawn) % sw;
+          const chunk = Math.min(bw - drawn, sw - sx);
+          const dx = bx + drawn;
+          if (dx + chunk > 0 && dx < G.W) {
+            ga.drawImage(fa, sx, srcY, chunk, bandH, dx, dstY, chunk, bandH);
+            if (B.upperAlpha > 0.45) {
+              if (fn) gn.drawImage(fn, sx, srcY, chunk, bandH, dx, dstY, chunk, bandH);
+              if (fm) gm.drawImage(fm, sx, srcY, chunk, bandH, dx, dstY, chunk, bandH);
+            }
+          }
+          drawn += chunk;
+        }
+      };
+
+      ga.save();
+      ga.globalAlpha = B.upperAlpha;
+      if (fh <= 48) {
+        // 2层沿街底商：顶檐 12px + 2楼立面 36px
+        drawBand(0, 12, topY, 0);
+        drawBand(60, 36, topY + 12, 0);
+      } else if (fh <= 96) {
+        // 4层老居民楼：完整 2F/3F/4F + 女儿墙檐口 (96px)
+        drawBand(0, 96, topY, 0);
+      } else {
+        // 5层高居民楼：顶檐+5F(24px) + 错位中层4F(32px) + 3F/2F(72px) = 128px 巍峨老楼！
+        drawBand(0, 24, topY, 0);
+        drawBand(28, 32, topY + 24, 96);
+        drawBand(24, 72, topY + 56, 0);
+      }
+      // 左右山墙暗边收口 + 2楼悬挑屋檐阴影线（衔接 1层竖条马赛克墙毫无违和感！）
+      ga.fillStyle = 'rgba(14,18,26,0.55)';
+      ga.fillRect(bx, topY, 2, fh);
+      ga.fillRect(bx + bw - 2, topY, 2, fh);
+      ga.fillStyle = 'rgba(8,10,16,0.48)';
+      ga.fillRect(bx, by1 - 2, bw, 2);
+      ga.restore();
+    }
+  }
 }
 
-// 分层同心渐变挖光（3 层硬边同心圆模拟抖动过渡，复古感，不用平滑大渐变）
-function cutCircle(l, x, y, r, a1, a2, a3) {
-  l.beginPath(); l.arc(x, y, r, 0, Math.PI * 2); l.fillStyle = `rgba(0,0,0,${a1})`; l.fill();
-  l.beginPath(); l.arc(x, y, r * 0.68, 0, Math.PI * 2); l.fillStyle = `rgba(0,0,0,${a2})`; l.fill();
-  l.beginPath(); l.arc(x, y, r * 0.42, 0, Math.PI * 2); l.fillStyle = `rgba(0,0,0,${a3})`; l.fill();
-}
+// ---------- Y-Sorted 场景层 + 多层建筑切层 + 墙面招牌 + 地面水洼 + 架空电线 + 夜蛾 ----------
+function drawWorldEntities(G, gb, camX, camY) {
+  const w = G.world, T = G.TILE, t = G.time || 0;
+  const objs = w.objects || [];
 
-// 手电扇形（分层）
-const DIRV = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
-function cutCone(l, x, y, dir, r, halfRad) {
-  const v = DIRV[dir] || DIRV.down;
-  const ang = Math.atan2(v[1], v[0]);
-  const bands = [[1.0, 0.28], [0.7, 0.5], [0.45, 0.85]];
-  for (const [k, a] of bands) {
-    l.beginPath();
-    l.moveTo(x, y);
-    l.arc(x, y, r * k, ang - halfRad, ang + halfRad);
-    l.closePath();
-    l.fillStyle = `rgba(0,0,0,${a})`;
-    l.fill();
+  // 1) 地面贴花层（雨水洼、井盖、排水口、凶宅血迹）
+  for (let i = 0; i < objs.length; i++) {
+    const o = objs[i];
+    if (!o || o.removed) continue;
+    if (!o.ground && o.type !== 'manhole') continue;
+    const name = sprNameForObj(o, t);
+    const s = SPR[name];
+    if (!s) continue;
+    const sx = o.x - camX - s.width / 2;
+    const sy = o.y - camY - s.height / 2;
+    if (sx + s.width < -16 || sy + s.height < -16 || sx > G.W + 16 || sy > G.H + 16) continue;
+    stamp(gb, name, sx, sy);
   }
-}
 
-function drawLighting(G, ctx) {
-  const l = ensureLightCanvas(G);
-  if (!l) return;
-  const cam = G.camera, t = G.time || 0;
-  l.globalCompositeOperation = 'source-over';
-  l.clearRect(0, 0, G.W, G.H);
-  l.fillStyle = 'rgba(6,8,16,0.92)'; // 深夜黑暗层
-  l.fillRect(0, 0, G.W, G.H);
-  l.globalCompositeOperation = 'destination-out'; // 挖光
+  // 2) 收集全部 Y-Sort 实体（建筑多层立面/顶盖 + 墙面招牌装饰 + 物件 + 侧视东大门 + 灌木 + 玩家 + 剥皮人）
+  const drawList = [];
 
-  const { lamps, windows } = lightSources(G);
-  // 路灯光池（半径~55，轻微闪烁，每盏灯相位随机）
-  for (const lp of lamps) {
-    const sx = lp.x - cam.x, sy = lp.y + 4 - cam.y;
-    if (sx < -70 || sy < -70 || sx > G.W + 70 || sy > G.H + 70) continue;
-    const ph = phaseFor(lp);
-    const flick = 0.94 + 0.05 * Math.sin(t * 7.3 + ph) + 0.03 * Math.sin(t * 17.1 + ph * 2.7);
-    cutCircle(l, sx, sy, 55 * flick, 0.3, 0.55, 0.9);
+  // 2a) 7 栋建筑的 1层顶盖 & 2F~5F 多层外立面（sortY 置于南墙根 B.y1 * T + 2，完美区分室内/楼北/楼南遮挡！）
+  for (let i = 0; i < (w.buildings || []).length; i++) {
+    const B = w.buildings[i];
+    if (B.roofCapAlpha <= 0.02 && B.upperAlpha <= 0.02) continue;
+    drawList.push({
+      sortY: B.y1 * T + 2,
+      draw: () => drawBuildingCutaway(G, gb, B, camX, camY),
+    });
   }
-  // 亮窗光斑（半径~30，略微下移落在窗下地面）
-  for (const wn of windows) {
-    const sx = wn.x - cam.x, sy = wn.y + 8 - cam.y;
-    if (sx < -45 || sy < -45 || sx > G.W + 45 || sy > G.H + 45) continue;
-    cutCircle(l, sx, sy, 30, 0.3, 0.5, 0.8);
+
+  // 2b) 墙面装饰层（沿街招牌、遮雨棚、单元牌、标语、空调外机、信报箱；sortY = ty*T + 6，永不被2楼立面遮挡，且在街灯/人物之后！）
+  for (let i = 0; i < objs.length; i++) {
+    const o = objs[i];
+    if (!o || o.removed || !o.decor || o.type === 'bike_shed') continue;
+    const name = sprNameForObj(o, t);
+    const s = SPR[name];
+    if (!s) continue;
+    let sx = o.x - camX - s.width / 2;
+    let sy = o.y - camY - s.height / 2;
+    if (o.type.startsWith('sign_')) sy = o.y - camY - s.height + 2;
+    else if (o.type === 'awning') sy = o.y - camY - 14;
+    else if (o.type === 'unit_sign') sy = o.y - camY - 12;
+    else if (o.type === 'slogan') sy = o.y - camY - 13;
+    else if (o.type === 'ac_unit') sy = o.y - camY - 10;
+    else if (o.type === 'mailbox') sy = o.y - camY - 14;
+    if (sx + s.width < -56 || sy + s.height < -56 || sx > G.W + 56 || sy > G.H + 56) continue;
+    const sortY = o.ty * T + 6;
+    drawList.push({ sortY, draw: () => stamp(gb, name, sx, sy) });
   }
+
+  // 2c) 街景物件与室内家具
+  for (let i = 0; i < objs.length; i++) {
+    const o = objs[i];
+    if (!o || o.removed || o.decor || o.ground) continue;
+    if (o.type === 'door' || o.type === 'doorL' || o.type === 'manhole' || o.type === 'window') continue;
+
+    // 侧视左开东大门：拆成北柱+上铁门(sortY在路北) 与 南柱+下铁门(sortY在路南)，玩家从左往右穿过时精准前后遮挡！
+    if (o.type === 'gate' && SPR.o_gate_north && SPR.o_gate_south) {
+      const gx = o.x - camX - 32;
+      const ny = o.y - camY - 82;
+      const sy = o.y - camY - 2;
+      if (gx + 56 >= -32 && gx <= G.W + 32) {
+        drawList.push({ sortY: o.y - 18, draw: () => stamp(gb, 'o_gate_north', gx, ny) });
+        drawList.push({ sortY: o.y + 52, draw: () => stamp(gb, 'o_gate_south', gx, sy) });
+      }
+      continue;
+    }
+
+    const name = sprNameForObj(o, t);
+    const s = SPR[name];
+    if (!s) continue;
+    let sx = o.x - camX - s.width / 2;
+    let sy = o.y + T / 2 - camY - s.height;
+    let sortY = o.y + T / 2 - 2;
+    if (o.type === 'gate') {
+      sx = o.x - camX - s.width / 2;
+      sy = o.y + T / 2 - camY - s.height + 8;
+      sortY = o.y + T;
+    } else if (o.type === 'tree') {
+      sy = o.y + T / 2 - camY - s.height + 6;
+      sortY = o.y + 8;
+    } else if (o.type === 'clothesline') {
+      // 晾晒衣服随微风轻柔摆动 1px
+      sx += Math.round(Math.sin(t * 1.8 + o.tx) * 0.8);
+    }
+    if (sx + s.width < -32 || sy + s.height < -32 || sx > G.W + 32 || sy > G.H + 32) continue;
+    drawList.push({ sortY, draw: () => stamp(gb, name, sx, sy) });
+  }
+
+  // 灌木丛（Tile.BUSH）加入 Y-Sort（按精灵实际尺寸底边对齐）
+  const bushSpr = SPR.o_bush;
+  const bw = bushSpr ? bushSpr.width : 32, bh = bushSpr ? bushSpr.height : 32;
+  for (let i = 0; i < w.bushes.length; i++) {
+    const b = w.bushes[i];
+    const sx = b.x - camX - bw / 2, sy = b.y + T / 2 - camY - bh + 2;
+    if (sx + bw < -16 || sy + bh < -16 || sx > G.W + 16 || sy > G.H + 16) continue;
+    drawList.push({ sortY: b.y + 10, draw: () => stamp(gb, 'o_bush', sx, sy) });
+  }
+
+  // 木板障碍（纯整数像素裂痕）
+  for (const b of (w.barricades || [])) {
+    const sx = Math.round(b.x - camX - 16), sy = Math.round(b.y - camY - 16);
+    if (sx < -32 || sy < -32 || sx > G.W + 32 || sy > G.H + 32) continue;
+    drawList.push({
+      sortY: b.y + 10,
+      draw: () => {
+        stamp(gb, 'o_plank', sx, sy);
+        const hp = b.hp == null ? 3 : b.hp;
+        if (hp < 3) {
+          const ga = gb.a.g;
+          ga.fillStyle = 'rgba(10,8,6,0.82)';
+          for (let k = 0; k < 20; k++) ga.fillRect(sx + 5 + k, sy + 6 + Math.round(k * 0.9), 2, 2);
+          if (hp < 2) {
+            for (let k = 0; k < 18; k++) ga.fillRect(sx + 25 - k, sy + 5 + Math.round(k * 1.1), 2, 2);
+          }
+        }
+      },
+    });
+  }
+
+  // 鞭炮
+  for (const c of (w.crackers || [])) {
+    const sx = Math.round(c.x - camX), sy = Math.round(c.y - camY);
+    drawList.push({
+      sortY: c.y + 4,
+      draw: () => {
+        gb.a.g.fillStyle = 'rgba(0,0,0,0.4)';
+        gb.a.g.fillRect(sx - 4, sy + 4, 8, 3);
+        const s = SPR.i_cracker;
+        if (s) gb.a.g.drawImage(s, sx - 7, sy - 7);
+        gb.a.g.fillStyle = (G.frame % 4 < 2) ? '#fff08a' : '#ff7b28';
+        gb.a.g.fillRect(sx + 2, sy - 9, 3, 3);
+        gb.m.g.fillStyle = 'rgb(255,120,0)';
+        gb.m.g.fillRect(sx + 2, sy - 9, 3, 3);
+      },
+    });
+  }
+
+  // 玩家（蒋阳宏，按实际大师级精灵尺寸脚底精准对齐碰撞中心）
   const p = G.player;
   if (p && !p.hidden) {
-    const sx = p.x - cam.x, sy = p.y - cam.y;
-    if (G.flashlightOn) cutCone(l, sx, sy - 2, p.dir, 90, (55 / 2) * Math.PI / 180); // 手电扇形 r=90, 角55°
-    cutCircle(l, sx, sy, 14, 0.35, 0.55, 0.8); // 玩家自身微光 r=14，保证黑暗中最小可操作
+    const pf = (p.frame | 0) % 4;
+    const pname = 'p_' + p.dir + pf;
+    const ps = SPR[pname];
+    const pw = ps ? ps.width : 32, ph = ps ? ps.height : 48;
+    const sx = p.x - camX - pw / 2;
+    const sy = p.y - camY - ph + 8;
+    drawList.push({
+      sortY: p.y + 6,
+      draw: () => {
+        stamp(gb, pname, sx, sy);
+        if (G.flashlightOn) {
+          const ox = p.dir === 'left' ? -7 : p.dir === 'right' ? 7 : 5;
+          const oy = p.dir === 'up' ? -15 : p.dir === 'down' ? -11 : -13;
+          const fx = Math.round(p.x - camX + ox), fy = Math.round(p.y - camY + oy);
+          gb.a.g.fillStyle = '#fff5cc';
+          gb.a.g.fillRect(fx, fy, 2, 2);
+          gb.m.g.fillStyle = 'rgb(255,210,0)';
+          gb.m.g.fillRect(fx, fy, 2, 2);
+        }
+      },
+    });
   }
 
-  ctx.drawImage(lightCanvas, 0, 0);
+  // 剥皮人（刘铮铮，高大压迫感脚底精准对齐）
+  const e = G.enemy;
+  if (e) {
+    const ef = (e.frame | 0) % 4;
+    const ename = 'e_' + e.dir + ef;
+    const es = SPR[ename];
+    const ew = es ? es.width : 32, eh = es ? es.height : 48;
+    const sx = e.x - camX - ew / 2;
+    const sy = e.y - camY - eh + 8;
+    drawList.push({
+      sortY: e.y + 6,
+      draw: () => stamp(gb, ename, sx, sy),
+    });
+  }
+
+  drawList.sort((a, b) => a.sortY - b.sortY);
+  for (let i = 0; i < drawList.length; i++) drawList[i].draw();
+
+  // 4) 顶部遮盖层：自行车棚顶棚 + 纯整数像素阶梯架空电线（严禁平滑矢量曲线！） + 夜蛾
+  const poles = [];
+  for (let i = 0; i < objs.length; i++) {
+    const o = objs[i];
+    if (!o) continue;
+    if (o.type === 'bike_shed') {
+      const s = SPR.o_bike_shed;
+      if (s) stamp(gb, 'o_bike_shed', o.x - camX - 18, o.y - camY - 12);
+    } else if (o.type === 'pole') {
+      poles.push(o);
+    }
+  }
+  if (poles.length >= 2) {
+    const ga = gb.a.g;
+    ga.fillStyle = 'rgba(14,16,22,0.78)';
+    for (let i = 0; i < poles.length; i++) {
+      for (let j = i + 1; j < poles.length; j++) {
+        const a = poles[i], b = poles[j];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        if (dist > 980) continue;
+        const ax = a.x - camX, ay = a.y - 44 - camY;
+        const bx = b.x - camX, by = b.y - 44 - camY;
+        if (Math.max(ax, bx) < -20 || Math.min(ax, bx) > G.W + 20) continue;
+        if (Math.max(ay, by) < -20 || Math.min(ay, by) > G.H + 20) continue;
+        const steps = Math.max(8, Math.ceil(Math.max(Math.abs(bx - ax), Math.abs(by - ay))));
+        for (const off of [-3, 3]) {
+          let prevX = -9999, prevY = -9999;
+          for (let s = 0; s <= steps; s++) {
+            const u = s / steps;
+            const sag = 4 * u * (1 - u) * 10;
+            const px = Math.round(ax + (bx - ax) * u);
+            const py = Math.round(ay + (by - ay) * u + sag + off);
+            if (px === prevX && py === prevY) continue;
+            prevX = px; prevY = py;
+            if (px >= 0 && px < G.W && py >= 0 && py < G.H) ga.fillRect(px, py, 1, 1);
+          }
+        }
+      }
+    }
+  }
+  // 路灯灯头绕飞的微型夜蛾（活世界微动态）
+  for (let i = 0; i < w.lamps.length; i++) {
+    const lp = w.lamps[i];
+    const lx = lp.x + 8 - camX, ly = lp.y - 26 - camY;
+    if (lx < -24 || ly < -24 || lx > G.W + 24 || ly > G.H + 24) continue;
+    for (let m = 0; m < 2; m++) {
+      const ang = t * (2.6 + m * 1.1) + lp.phase + m * 3.1;
+      const mx = Math.round(lx + Math.cos(ang) * (7 + m * 4));
+      const my = Math.round(ly + Math.sin(ang * 1.4) * (4 + m * 2));
+      gb.a.g.fillStyle = '#fae09c';
+      gb.a.g.fillRect(mx, my, 1, 1);
+      gb.m.g.fillStyle = 'rgb(220,100,0)';
+      gb.m.g.fillRect(mx, my, 1, 1);
+    }
+  }
 }
 
-// ---------- 噪点 / 扫描线 / 暗角 ----------
-function drawOverlayFX(G, ctx) {
-  // 胶片噪点（每帧随机，闪烁颗粒感）
-  for (let i = 0; i < 70; i++) {
-    ctx.fillStyle = i % 2 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.06)';
-    ctx.fillRect((Math.random() * G.W) | 0, (Math.random() * G.H) | 0, 1, 1);
+// ---------- 收集当前视口内的所有动态氛围光源 ----------
+const DIRV = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+
+function collectLights(G, camX, camY) {
+  const w = G.world, t = G.time || 0;
+  const list = [];
+  const push = (wx, wy, z, r, color, intensity) => {
+    const sx = wx - camX, sy = wy - camY;
+    if (sx < -r - 20 || sy < -r - 20 || sx > G.W + r + 20 || sy > G.H + r + 20) return;
+    list.push({ x: sx, y: sy, z, r, color, i: intensity, d2: (sx - G.W / 2) ** 2 + (sy - G.H / 2) ** 2 });
+  };
+
+  // 1) 高压钠灯（温暖琥珀橙 + 细微电流明暗闪烁）
+  for (let i = 0; i < w.lamps.length; i++) {
+    const lp = w.lamps[i];
+    const ph = lp.phase || (i * 1.7);
+    let flick = 0.94 + 0.045 * Math.sin(t * 6.8 + ph) + 0.025 * Math.sin(t * 17.3 + ph * 2.1);
+    if (Math.sin(t * 5.2 + ph * 3.0) > 0.985) flick *= 0.62;
+    push(lp.x + 8, lp.y + 4, 48, 148 * flick, [1.0, 0.68, 0.30], 1.18 * flick);
   }
-  // 扫描线：每 3 行 1 条
-  ctx.fillStyle = 'rgba(0,0,0,0.12)';
-  for (let y = 0; y < G.H; y += 3) ctx.fillRect(0, y, G.W, 1);
-  // 四角暗角
-  const vg = ctx.createRadialGradient(G.W / 2, G.H / 2, G.H * 0.42, G.W / 2, G.H / 2, G.W * 0.72);
-  vg.addColorStop(0, 'rgba(0,0,0,0)');
-  vg.addColorStop(1, 'rgba(0,0,0,0.45)');
-  ctx.fillStyle = vg;
+
+  // 2) 居民楼亮窗（南墙窗暖黄光晕倾泻到窗下人行道，北墙窗仅向北倾泻到北人行道绝不照穿封闭屋顶！）
+  const bldgs = w.buildings || [];
+  for (let i = 0; i < w.windows.length; i++) {
+    const wn = w.windows[i];
+    const breathe = 0.96 + 0.04 * Math.sin(t * 2.1 + i * 1.3);
+    let isNorthWall = false;
+    for (let bi = 0; bi < bldgs.length; bi++) {
+      const B = bldgs[bi];
+      if (wn.ty === B.y0 && wn.tx >= B.x0 && wn.tx <= B.x1) { isNorthWall = true; break; }
+    }
+    push(wn.x, wn.y + (isNorthWall ? -12 : 18), 28, isNorthWall ? 68 : 84, [1.0, 0.80, 0.44], (isNorthWall ? 0.62 : 0.78) * breathe);
+  }
+
+  // 3) 商铺霓虹/灯箱/理发灯柱/彩电雪花/台灯/电话亭/宣传栏/楼道灯
+  for (let i = 0; i < (w.decorLights || []).length; i++) {
+    const dl = w.decorLights[i];
+    // 封闭建筑（roofCapAlpha > 0.5）严禁泄漏内部彩电/台灯/楼道灯光源到屋顶外！
+    let sealedInterior = false;
+    for (let bi = 0; bi < bldgs.length; bi++) {
+      const B = bldgs[bi];
+      if (B.roofCapAlpha > 0.5 && dl.tx > B.x0 && dl.tx < B.x1 && dl.ty > B.y0 && dl.ty < B.y1) {
+        sealedInterior = true;
+        break;
+      }
+    }
+    if (sealedInterior) continue;
+    let mult = 1.0;
+    if (dl.tv) {
+      // 显像管电视蓝白雪花跳动感
+      mult = 0.78 + 0.22 * Math.sin(t * 19.0 + (dl.phase || 0)) * Math.cos(t * 7.3 + i);
+    } else if (dl.kind === 'hall_light') {
+      mult = 0.90 + 0.10 * Math.sin(t * 11.0 + (dl.phase || 0));
+    }
+    push(dl.x, dl.y, 32, dl.r, dl.color, dl.i * mult);
+  }
+
+  // 4) 鞭炮爆炸瞬时耀眼火光！
+  if (w.flashLight && w.flashLight.t > 0) {
+    const fl = w.flashLight;
+    push(fl.x, fl.y, 26, 220 * fl.t, [1.0, 0.75, 0.35], 2.4 * fl.t);
+  }
+
+  // 按距视口中心最近优先（保留最关键的 32 盏灯）
+  if (list.length > 32) {
+    list.sort((a, b) => a.d2 - b.d2);
+    list.length = 32;
+  }
+  return list;
+}
+
+// ---------- Canvas2D 降级保底（仅无 WebGL2 时启用） ----------
+function fallback2D(G, gb, camX, camY) {
+  const ctx = G.glCanvas && G.glCanvas.getContext('2d');
+  if (!ctx) return;
+  ctx.drawImage(gb.a.c, 0, 0);
+  ctx.fillStyle = 'rgba(6,10,20,0.72)';
   ctx.fillRect(0, 0, G.W, G.H);
 }
 
-// ---------- 主渲染（菜单/死亡/胜利画面由 ui.js 负责） ----------
+// ---------- 主渲染入口 ----------
+const DEBUG_VIEWS = { final: 0, albedo: 1, normal: 2, emissive: 3, occluder: 4, light: 5 };
+
 export function render(G) {
   if (G.state !== 'playing' && G.state !== 'paused') return;
-  const ctx = G.ctx;
-  if (!ctx) return;
-  ctx.imageSmoothingEnabled = false;
-  ctx.fillStyle = '#0a0c14';
-  ctx.fillRect(0, 0, G.W, G.H);
+  const w = G.world;
+  if (!w) return;
+  const gb = ensureGBuf(G);
+  if (!gb) return;
 
-  ctx.save();
-  ctx.translate(-Math.round(G.camera.x), -Math.round(G.camera.y));
-  drawTiles(G, ctx);       // 瓦片层
-  drawObjects(G, ctx);     // 物件层
-  drawBarricades(G, ctx);  // 木板障碍
-  drawThrowns(G, ctx);     // 投掷中的鞭炮
-  drawPlayer(G, ctx);      // 玩家
-  drawEnemy(G, ctx);       // 剥皮人
-  ctx.restore();
+  if (typeof window !== 'undefined' && !window.__snapCutaway) {
+    window.__snapCutaway = () => updateBuildingCutaway(G, true);
+  }
+  updateBuildingCutaway(G);
 
-  drawLighting(G, ctx);    // 光照层
-  drawOverlayFX(G, ctx);   // 噪点/扫描线/暗角
+  const camX = Math.round(G.camera.x);
+  const camY = Math.round(G.camera.y);
+
+  // 清空三张 G-Buffer
+  gb.a.g.fillStyle = '#0a0d16';
+  gb.a.g.fillRect(0, 0, G.W, G.H);
+  gb.n.g.fillStyle = 'rgb(128,128,255)'; // 默认朝上法线 (0,0,1)
+  gb.n.g.fillRect(0, 0, G.W, G.H);
+  gb.m.g.fillStyle = 'rgb(0,18,0)';      // 默认无自发光、微光泽、无遮挡
+  gb.m.g.fillRect(0, 0, G.W, G.H);
+
+  // 绘制场景到 G-Buffer
+  drawTiles(G, gb, camX, camY);
+  drawWorldEntities(G, gb, camX, camY);
+
+  // WebGL2 延迟光照 + 阴影 + Bloom 呈现
+  const gl = ensureGL(G);
+  if (!gl) { fallback2D(G, gb, camX, camY); return; }
+
+  const p = G.player;
+  const pv = p ? [p.x - camX, p.y - camY - 12] : [G.W / 2, G.H / 2];
+  const fdir = p ? (DIRV[p.dir] || DIRV.down) : [0, 1];
+  const dbgName = (typeof window !== 'undefined' && window.__pxDebugView) || 'final';
+  const debugView = DEBUG_VIEWS[dbgName] || 0;
+
+  gl.uploadGBuffer(gb.a.c, gb.n.c, gb.m.c);
+  gl.renderFrame({
+    lights: collectLights(G, camX, camY),
+    flashOn: !!(G.flashlightOn && p && !p.hidden),
+    flashPos: [pv[0] + fdir[0] * 6, pv[1] + fdir[1] * 6],
+    flashDir: fdir,
+    playerPos: [p ? p.x - camX : G.W / 2, p ? p.y - camY - 6 : G.H / 2],
+    playerVisible: !!(p && !p.hidden),
+    time: G.time || 0,
+    debugView,
+  });
 }
