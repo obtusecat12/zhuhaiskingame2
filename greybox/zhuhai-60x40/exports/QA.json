@@ -1,0 +1,49 @@
+{
+  "reference": "obtusecat12/zhuhaiskingame2/js/world.js",
+  "blob": "cb52bdfb83483c88fcd55be03b0178e98d5a6bda",
+  "checked_cells": 2400,
+  "object_anchors": 85,
+  "object_types": {
+    "cabinet": 8,
+    "box": 11,
+    "door": 9,
+    "window": 15,
+    "doorL": 1,
+    "trash": 9,
+    "manhole": 5,
+    "phone": 2,
+    "gate": 1,
+    "lamp": 8,
+    "shop": 1,
+    "board": 1,
+    "pole": 2,
+    "bike": 3,
+    "shop2": 1,
+    "awning": 3,
+    "fencegate": 2,
+    "billboard": 3
+  },
+  "doors": 10,
+  "room_rectangles": 10,
+  "rooms_if_B_locked": 8,
+  "rooms_if_all_doors_open": 10,
+  "unreachable_after_unlock": [],
+  "player": {
+    "x": 40,
+    "y": 600,
+    "tx": 2,
+    "ty": 37
+  },
+  "enemy": {
+    "x": 904,
+    "y": 200,
+    "tx": 56,
+    "ty": 12
+  },
+  "gate": {
+    "x": 952,
+    "y": 408,
+    "tx": 59,
+    "ty": 25
+  }
+}
