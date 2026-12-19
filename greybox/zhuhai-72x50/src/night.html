@@ -1,0 +1,26 @@
+<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>珠海剥皮人 · 康宁小区 · 夜巡</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#242c32;color:#edf0ed;font:14px system-ui,'Microsoft YaHei',sans-serif;overflow:hidden}
+main{height:100dvh;display:flex;flex-direction:column}header,footer,nav{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+header,footer{padding:14px 20px;justify-content:space-between}header{border-bottom:1px solid #465057}footer{border-top:1px solid #465057;color:#b6c3c7;font-size:12px}
+small,b{letter-spacing:.09em}small{color:#a2bebd}b{font-size:16px;margin-right:14px}
+button{font:inherit;border:none;background:transparent;color:#ced5d7;padding:7px 11px;cursor:pointer;border-radius:4px}
+button:hover{background:#3b484f}button.on{color:#202e33;background:#bbd5d1}button.file{border:1px solid #586970}
+#stage{position:relative;flex:1;overflow:hidden;background:#30393f;cursor:grab;touch-action:none}
+canvas{width:100%;height:100%;display:block;position:absolute}
+#stat{font:12px monospace;color:#c1d8d6}#loading{position:absolute;top:48%;width:100%;text-align:center}
+@media(max-width:810px){header,footer{padding:8px;gap:5px}button{font-size:12px;padding:5px 7px}footer span:last-child{display:none}nav{gap:3px}}
+#extras{padding:6px 20px;font-size:12px;background:#29343c}#extras button{padding:4px 10px}
+#extras button.on{color:#bfdbd4;background:#40535a}#extras button.on:before{content:'✓　'}
+#compare:not([hidden]){position:absolute;inset:0;z-index:3;display:flex;align-items:center;justify-content:space-evenly;background:#30393f}
+#compare img{width:49%;max-height:100%;object-fit:contain}
+#original{image-rendering:pixelated}header{gap:6px;padding:9px 14px}button{font-size:13px;padding:6px 8px}
+@media(max-aspect-ratio:1.45){#compare:not([hidden]){flex-direction:column}#compare img{width:100%;max-height:49%}}
+</style></head><body><main>
+<header><div><b>珠海剥皮人</b><small>康宁小区　/　夜巡</small></div>
+<nav id="views"><button>首层</button><button>楼群</button><button>百乐录像厅</button><button>红星理发店</button><button>骑楼</button><button>水池</button><button>过街楼</button><button>滑梯</button><button>东门</button><button>二栋</button><button>筒子楼</button><button>烟酒店</button></nav>
+<nav><button id="ref" class="file">原图对照</button><button id="cut" class="file">剖切</button><button id="png" class="file">导出 PNG</button><button id="glb" class="file">导出 GLB</button></nav></header>
+<nav id="extras"><button class="file" id="walk">步行</button><button id="light" class="file">灰模照明</button><button data-k="patrol" class="on">警车</button><button class="on" data-k="play">游乐区</button><button class="on" data-k="pool">假山水池</button><button class="on" data-k="yard">街坊设施</button><button class="on" data-k="fit">商铺陈设</button><button id="clean">隐藏增补</button></nav>
+<div id="stage"><div id="compare" hidden><img id="original" alt="72×50游戏平面图"><img id="plan" alt="首层正上方校对图"></div><div id="loading">正在生成三维模型…</div></div>
+<footer><span id="hint"></span><span id="stat"></span><span>拖动平移　滚轮缩放　C 切换剖切　空格复位</span></footer></main>

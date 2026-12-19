@@ -3,7 +3,7 @@
 import { G, say } from './state.js';
 import { Audio } from './audio.js';
 
-const TS = 16;
+const TS = 32;
 const MAX_SLOTS = 4;      // 4 格背包
 const STACK = 99;         // 同类堆叠上限
 
@@ -90,21 +90,20 @@ export function useItem(G) {
       const blocked = w.solidTile(tx, ty) || w.objectAt(tx, ty) || w.barricadeAt(tx, ty) ||
         (G.enemy && Math.floor(G.enemy.x / TS) === tx && Math.floor(G.enemy.y / TS) === ty);
       if (blocked) { say(G, '这里放不了木板。'); return; }
-      w.barricades.push({ tx, ty, x: tx * TS + 8, y: ty * TS + 8, hp: 3 });
+      w.barricades.push({ tx, ty, x: tx * TS + TS / 2, y: ty * TS + TS / 2, hp: 3 });
       consume(slot);
       Audio.sfx('plank');
       say(G, '把木板架在了身前。');
       return;
     }
     case 'cracker': {
-      // 投向玩家朝向 3 格处（遇墙/障碍则落在最近可达格）
       let tx = ptx, ty = pty;
       for (let i = 1; i <= 3; i++) {
         const nx = ptx + d[0] * i, ny = pty + d[1] * i;
         if (w.solidTile(nx, ny) || w.barricadeAt(nx, ny)) break;
         tx = nx; ty = ny;
       }
-      w.crackers.push({ x: p.x, y: p.y, tx: tx * TS + 8, ty: ty * TS + 8, state: 'fly', t: 0 });
+      w.crackers.push({ x: p.x, y: p.y, tx: tx * TS + TS / 2, ty: ty * TS + TS / 2, state: 'fly', t: 0 });
       consume(slot);
       say(G, '你把鞭炮扔了出去……');
       return;

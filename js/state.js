@@ -4,8 +4,8 @@
 // 由 main.js 在启动时通过 setFactories() 注入。
 
 export const G = {
-  W: 426, H: 240, TILE: 16, MAPW: 60, MAPH: 40,
-  canvas: null, ctx: null,
+  W: 480, H: 270, TILE: 32, MAPW: 72, MAPH: 50,
+  canvas: null, ctx: null, glCanvas: null,
   state: 'menu',      // 'menu'|'help'|'playing'|'paused'|'jumpscare'|'dead'|'win'
   time: 0, dt: 0, frame: 0,
   keys: {}, pressed: {},          // keys=持续按住, pressed=本帧刚按下（消费后清除）
@@ -48,7 +48,7 @@ export function setFactories(f) {
 // 序列化：玩家位置/体力/手电、剥皮人位置与状态、keysCollected、背包、
 // world.searched（Set→数组，含已搜容器）、barricades、选中格、统计。
 // ---------------------------------------------------------------------------
-const SAVE_KEY = 'zh-skinner-save';
+const SAVE_KEY = 'zh-skinner-save-v2';
 const ENEMY_STATES = new Set(['patrol', 'suspect', 'chase', 'search', 'return', 'guard']);
 
 export function saveGame(G) {
@@ -57,7 +57,7 @@ export function saveGame(G) {
     if (!w || !p) return false;
     const inv = factories.inventory ? factories.inventory() : [];
     const data = {
-      v: 1,
+      v: 2,
       player: {
         x: p.x, y: p.y,
         stamina: (typeof p.stamina === 'number') ? p.stamina : 100,
@@ -68,6 +68,8 @@ export function saveGame(G) {
       keysCollected: G.keysCollected | 0,
       inventory: (inv || []).filter(s => s && s.id && s.n > 0)
         .map(s => ({ id: s.id, n: s.n | 0 })),
+      containers: w.objects.filter(o => o.type === 'box' || o.type === 'trash')
+        .map(o => ({ id: o.id, open: !!o.open, loot: o.preLoot || null })),
       searched: Array.from(w.searched || []),          // Set -> 数组
       barricades: (w.barricades || []).filter(b => b)
         .map(b => ({ tx: b.tx | 0, ty: b.ty | 0, hp: (b.hp == null ? 3 : b.hp) | 0 })),
@@ -181,12 +183,14 @@ function applySave(G, s) {
     G.selectedSlot = Math.max(0, Math.min(3, s.selectedSlot | 0));
   }
 
-  // 已搜容器：恢复 searched 集合；已搜纸箱从世界中移除（与搜刮时行为一致）
-  if (Array.isArray(s.searched)) {
-    for (const id of s.searched) w.searched.add(id);
-    for (const o of w.objects.slice()) {
-      if (o.type === 'box' && w.searched.has(o.id)) w.removeObject(o);
-    }
+  // 箱体一直保留。旧存档中翻过的容器默认显示为打开。
+  if (Array.isArray(s.searched)) for (const id of s.searched) w.searched.add(id);
+  const savedContainers = new Map((s.containers || []).map(c => [c.id, c]));
+  for (const o of w.objects) {
+    if (o.type !== 'box' && o.type !== 'trash') continue;
+    const c = savedContainers.get(o.id);
+    o.open = c ? !!c.open : w.searched.has(o.id);
+    if (c) o.preLoot = c.loot;
   }
 
   // 门的开闭/解锁状态（反馈2）：读档恢复；已解锁的 L 门在此转为普通门对象
@@ -217,7 +221,7 @@ function applySave(G, s) {
       if (w.solidTile(tx, ty)) continue;          // 不恢复进墙体/实体物
       if (w.barricadeAt(tx, ty)) continue;        // 不重叠
       w.barricades.push({
-        tx, ty, x: tx * G.TILE + 8, y: ty * G.TILE + 8,
+        tx, ty, x: tx * G.TILE + G.TILE / 2, y: ty * G.TILE + G.TILE / 2,
         hp: (b.hp == null ? 3 : Math.max(1, Math.min(3, b.hp | 0))),
       });
     }
